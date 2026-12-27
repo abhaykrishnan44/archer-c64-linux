@@ -19,8 +19,8 @@ Around it: busybox, dnsmasq, hostapd, wpa_supplicant, dropbear, pppd, odhcp6c, m
 | Front lights | work | tested |
 | Internet by cable: DHCP, fixed address, PPPoE, VLAN | not tested | tested |
 | IPv6 with prefix delegation | not tested | tested |
-| Guest network | not tested | tested with a wired stand-in |
-| WireGuard server with QR code, WireGuard client | starts; no traffic tested | tested against the reference tools |
+| Guest network | works, short test on 2.4 GHz | tested with a wired stand-in |
+| WireGuard server with QR code, WireGuard client | works, short test with IPv4 | tested against the reference tools |
 | Port forwards, traffic shaping | start; no traffic tested | tested |
 | Block lists, encrypted lookups with certificate check | not measured separately | tested with 60,000 names |
 | SSH, keys only, off by default | starts | tested |
@@ -47,7 +47,7 @@ VPN page, "All traffic, and stop it if the VPN is down". While it is on:
 
 Outside the VPN stay: the tunnel itself, the lookup of the VPN server's own name, setting the clock, and the router's DHCP or PPPoE exchange with your provider.
 
-The rules are set before any other program starts, and they stay in place while settings change. The lab checks this by watching the wire (`test/vpn.py`).
+The rules are set before any other program starts, and they stay in place while settings change. The lab checks this by watching the wire (`test/vpn.py`). It was also checked on the real router with IPv4, including a restart with the VPN on.
 
 ## Password guessing
 

@@ -21,7 +21,7 @@ Not here, on purpose: **finished firmware files.** Wi-Fi needs closed radio soft
 
 ## What works
 
-On the real router (version 0.3-r4, December 2026):
+On the real router (versions 0.3-r4 and 0.3-r5, December 2026):
 
 | | Result |
 |---|---|
@@ -30,11 +30,12 @@ On the real router (version 0.3-r4, December 2026):
 | 2.4 GHz access point, WPA3, 20 MHz | 74-82 Mbit/s from the internet, 98-112 to it, with a two-stream client |
 | 5 GHz access point, 80 MHz | about 620 Mbit/s from a two-stream client to a wired computer |
 | Another Wi-Fi network on 5 GHz as the internet source, a wired computer behind it | about 700 Mbit/s down, 280-540 up, depending on the time of day |
+| WireGuard client with all traffic through it, WireGuard server, guest network (IPv4) | works, in short tests |
 | Admin page, saving settings, firmware update from the page, restart after a crash | works |
 
 Speeds are single measurements in one home. Yours will differ.
 
-**Only tested in emulation, never on the real router:** the wired internet port, PPPoE, IPv6, the guest network, traffic through the WireGuard VPN, traffic shaping, port forwarding, and the reset button while this firmware is running.
+**Only tested in emulation, never on the real router:** the wired internet port, PPPoE, IPv6, traffic shaping, port forwarding, and the reset button while this firmware is running.
 
 ## Known problems
 
