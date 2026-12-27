@@ -51,7 +51,11 @@ The rules are set before any other program starts, and they stay in place while 
 
 ## Password guessing
 
-After 5 wrong passwords an address has to wait, 30 seconds at first and up to 15 minutes. After 20 wrong ones from all addresses together, only one more attempt a minute is allowed. Whoever is logged in already is not affected.
+After 5 wrong passwords an address has to wait, 30 seconds at first and up to 15 minutes. After 20 wrong ones from all addresses together, only one more attempt a minute is allowed.
+
+The second limit does not apply to an address that has logged in since the router was started, nor in an open session, where updates, a new password and the factory reset ask for the password again. There only the limit for the address itself counts. So once you have logged in, nobody can keep you out by guessing from other addresses.
+
+One gap is left: right after a restart no address is known yet. Somebody who keeps guessing at that moment can keep your first login waiting. Their address is in the log, and switching their device off ends it.
 
 ## Lights
 

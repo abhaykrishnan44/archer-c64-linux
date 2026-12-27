@@ -546,7 +546,9 @@ pub fn main(cc: &str) -> Result<()> {
             let t = Instant::now();
             while list().is_empty() {
                 if t.elapsed() > Duration::from_secs(30) {
-                    return Err(complaint(&kernel_log()).unwrap_or("the radio did not start".into()));
+                    return Err(
+                        complaint(&kernel_log()).unwrap_or("the radio did not start".into())
+                    );
                 }
                 std::thread::sleep(Duration::from_millis(500))
             }

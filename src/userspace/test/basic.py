@@ -68,15 +68,14 @@ g = w('config')[1]; check('secrets are masked', g['wifi.key'] == MASK if (MASK :
 check('security headers', "default-src 'none'" in w.hdr['Content-Security-Policy'] and w.hdr['X-Frame-Options'] == 'DENY')
 b0 = Web()
 print('login attempts', [b0('login', {'password': f'wrong password {i}'})[0] for i in range(7)])
-s_, b = b0('login', {'password': PW}); check('guessing is slowed down, even the right password must wait', s_ == 429, b)
-# the same attacker with ever new addresses
-def src(n): c.sh(f"ip addr add 192.168.77.{n}/24 dev $L 2>/dev/null; ip route flush 192.168.77.0/24; ip route add 192.168.77.0/24 dev $L src 192.168.77.{n}; ip route replace default via 192.168.77.1")
-home = L1['ip'].split('.')[-1]; got = []
-for n in range(21, 29):
-    src(n); got += [b0('login', {'password': f'wrong password {n} {i}'})[0] for i in range(4)]
-    if 429 in got: break
-src(30); s_, b = b0('login', {'password': PW}); check('new addresses do not help with guessing', got.count(401) >= 12 and s_ == 429, (got, b)); check('no new session from that', b0('config')[0] == 401)
-check('one minute later the right password works', until(lambda: b0('login', {'password': PW})[0] == 200, 75, 5)); src(home); check('old address again', w('config')[0] == 200)
+t0 = time.time(); s_, b = b0('login', {'password': PW}); check('guessing is slowed down, even the right password must wait', s_ == 429, b)
+# ever new addresses: everybody unknown has to wait, but not the owner, who has logged in from this address before
+time.sleep(max(0, 31 - (time.time() - t0))); w2 = Web(); check('after the pause the right password works', w2('login', {'password': PW})[0] == 200)
+home = L1['ip']; got = strangers(c, home); source(c, 30); s_, b = b0('login', {'password': PW}); check('new addresses do not help with guessing', got.count(401) >= 12 and s_ == 429, (got, b)); check('no new session from that', b0('config')[0] == 401)
+source(c, home.split('.')[-1]); st, b = w('flash', {'password': PW}); check('meanwhile the owner can confirm with the password in an open session', st == 400 and 'upload' in str(b), (st, b))
+w2 = Web(); check('and log in again from a known address', w2('login', {'password': PW})[0] == 200)
+st = [w2('flash', {'password': f'wrong {i}'})[0] for i in range(6)]; check('guessing inside a session is still slowed down', st == [401] * 5 + [429], st); source(c, 30); b = b0('login', {'password': PW}); check('and does not make others wait longer', b[0] == 200 or int(re.search(r'wait (\d+)', b[1]['error'])[1]) <= 60, b)
+check('one minute later the right password works from a new address', until(lambda: b0('login', {'password': PW})[0] == 200, 75, 5)); source(c, home.split('.')[-1]); check('old address again', w('config')[0] == 200); b0 = Web()
 t = Web(tls=True); check('HTTPS works', t('hello')[0] == 200)
 # --- unknown certificate authority
 time.sleep(1); print('dot fail', dot.fail - f0, getattr(dot, 'err', ''), r.sh('a8 log')[-600:])

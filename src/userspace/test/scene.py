@@ -54,6 +54,15 @@ res = []
 def check(name, cond, info=''): res.append((name, bool(cond))); print(('PASS ' if cond else 'FAIL ') + name + (f'   [{info}]' if info != '' and (not cond or len(str(info)) < 90) else ''))
 
 PW, KEY = 'blue tractor sings', 'wifi for everyone'
+def source(c, n): # the client machine speaks with another address of the home network from now on
+    c.sh(f"ip addr add 192.168.77.{n}/24 dev $L 2>/dev/null; ip route flush 192.168.77.0/24; ip route add 192.168.77.0/24 dev $L src 192.168.77.{n}; ip route replace default via 192.168.77.1")
+def strangers(c, home):
+    """guess passwords from ever new addresses until the router stops everybody; answers so far. The client has its old address again afterwards."""
+    b, got = Web(), []
+    for n in range(21, 29):
+        source(c, n); got += [b('login', {'password': f'wrong password {n} {i}'})[0] for i in range(4)]
+        if 429 in got: break
+    source(c, home.split('.')[-1]); return got
 class Scene: pass
 def scene(setup=True, isp=True, **kw):
     s = Scene(); s.wan = Wire(5001, '02:00:00:00:00:99'); s.lan = Wire(5002, '02:00:00:00:00:98'); s.I = Isp(s.wan); s.dot = Dot('good')

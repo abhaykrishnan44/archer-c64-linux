@@ -151,6 +151,7 @@ struct Core {
     sess: Vec<Sess>,
     tries: Vec<Try>,
     wrong: (u32, Instant),
+    known: Vec<String>, // addresses that have logged in since the start, the latest last
     fence: Option<Option<(Ipv4Addr, u8)>>,
     log: VecDeque<String>,
     log_size: usize,
@@ -1490,12 +1491,20 @@ impl Core {
             seen: Instant::now(),
             born: Instant::now(),
         });
+        self.known.retain(|k| k != ip);
+        if self.known.len() >= 8 {
+            self.known.remove(0);
+        }
+        self.known.push(ip.into());
         (200, hex(&tok), "{}".into())
     }
     /// Slow down guessing: after 5 wrong passwords from one address, 30 s pause, doubling up to 15 min. Changing the
-    /// address does not help: after 20 from all together only one more a minute. Open sessions are not affected.
-    fn locked(&self, ip: &str) -> Option<u64> {
-        let all = spare(self.wrong.0, self.wrong.1.elapsed().as_secs()).err();
+    /// address does not help: after 20 from all together only one more a minute. `own`: this address has proved itself,
+    /// so only its own mistakes count. Otherwise anybody at home could keep the owner out with one wrong password a minute.
+    fn locked(&self, ip: &str, own: bool) -> Option<u64> {
+        let all = spare(self.wrong.0, self.wrong.1.elapsed().as_secs())
+            .err()
+            .filter(|_| !own);
         let Some(t) = self.tries.iter().find(|t| t.ip == ip) else {
             return all;
         };
@@ -1509,8 +1518,10 @@ impl Core {
             .filter(|s| *s > 0)
             .max(all)
     }
-    fn password(&mut self, ip: &str, pw: &str) -> std::result::Result<(), Reply> {
-        if let Some(s) = self.locked(ip) {
+    /// `inside`: the request comes from an open session (or from the console).
+    fn password(&mut self, ip: &str, pw: &str, inside: bool) -> std::result::Result<(), Reply> {
+        let own = inside || self.known.iter().any(|k| k == ip);
+        if let Some(s) = self.locked(ip, own) {
             return Err(err(
                 429,
                 &format!("too many wrong passwords, wait {s} seconds"),
@@ -1535,10 +1546,12 @@ impl Core {
                 at: Instant::now(),
             })
         }
-        self.wrong = (
-            spare(self.wrong.0, self.wrong.1.elapsed().as_secs()).unwrap_or(19) + 1,
-            Instant::now(),
-        );
+        if !own {
+            self.wrong = (
+                spare(self.wrong.0, self.wrong.1.elapsed().as_secs()).unwrap_or(19) + 1,
+                Instant::now(),
+            );
+        }
         self.logs(&format!("wrong admin password from {ip}"));
         Err(err(401, "wrong password"))
     }
@@ -1694,7 +1707,7 @@ impl Core {
                 if !self.ready() {
                     err(409, "set-up comes first")
                 } else {
-                    match self.password(ip, a("password")) {
+                    match self.password(ip, a("password"), false) {
                         Ok(()) => {
                             self.logs(&format!("admin logged in from {ip}"));
                             self.login(ip)
@@ -1777,7 +1790,7 @@ impl Core {
                 }
                 r
             }
-            "passwd" => match self.password(ip, a("old")) {
+            "passwd" => match self.password(ip, a("old"), true) {
                 Err(e) => e,
                 Ok(()) => match weak(a("password"), self.pin.as_deref()) {
                     Some(m) => err(400, m),
@@ -1879,7 +1892,7 @@ impl Core {
                     err(400, "nothing was uploaded")
                 }
             },
-            "flash" => match self.password(ip, a("password")) {
+            "flash" => match self.password(ip, a("password"), true) {
                 Err(e) => e,
                 Ok(()) => match self.image.as_ref().map(sys::Map::seal) {
                     Some(Ok(m)) => match crate::image::check(&m) {
@@ -1911,7 +1924,7 @@ impl Core {
                 let r = if uid == 0 {
                     Ok(())
                 } else {
-                    self.password(ip, a("password"))
+                    self.password(ip, a("password"), true)
                 };
                 match r {
                     Err(e) => e,
@@ -3039,6 +3052,7 @@ pub fn main() -> Result<()> {
         sess: vec![],
         tries: vec![],
         wrong: (0, t0),
+        known: vec![],
         fence: None,
         log: VecDeque::new(),
         log_size: 0,
