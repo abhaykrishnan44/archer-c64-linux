@@ -1,0 +1,103 @@
+From 4e0b1447f1e784b2e0437e43d2a81a83014d2014 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sun, 27 Dec 2026 08:24:23 +0000
+Subject: [PATCH 59/60] net: ethernet: mtk_eth_soc: MT7626: transmitter stopped
+ for good with two busy switch ports
+
+The descriptors were taken for a row, to save reading the address of the next
+one. The hardware links them anew when it gives them back, in another order as
+soon as two queues are busy. Traffic from the home side to the wired internet
+port stopped all transmission within seconds.
+
+- Follow the address in the descriptor again.
+- After a transmit timeout always reset. None of the error bits was set, so
+  the driver only repeated the warning.
+- Set the speed limits of the switch ports again after a reset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/ethernet/mediatek/mtk_eth_soc.c | 29 ++++++++++++---------
+ drivers/net/ethernet/mediatek/mtk_eth_soc.h |  1 +
+ 2 files changed, 17 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/net/ethernet/mediatek/mtk_eth_soc.c b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+index e8fb0511a..b984e63b9 100644
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -772,6 +772,8 @@ static void mtk_set_queue_speed(struct mtk_eth *eth, unsigned int idx,
+ 
+ 	ofs = MTK_QTX_OFFSET * idx;
+ 	mtk_w32(eth, val, soc->reg_map->qdma.qtx_sch + ofs);
++	if (idx < ARRAY_SIZE(eth->queue_speed))
++		eth->queue_speed[idx] = speed;
+ }
+ 
+ static void mtk_mac_link_up(struct phylink_config *config,
+@@ -1423,23 +1425,17 @@ static void mtk_tx_set_dma_desc(struct net_device *dev, void *txd,
+ 		mtk_tx_set_dma_desc_v1(dev, txd, info);
+ }
+ 
+-/* The descriptors lie in a row and are uncached: work out the next one
+- * instead of reading its address back from slow memory.
++/* Always follow the address in the descriptor. The ring starts as a row, but the
++ * hardware links descriptors anew when it gives them back, and with more than one
++ * busy queue that is not the order in which they were filled. Working out the
++ * neighbour instead of reading it stopped the transmitter for good within
++ * seconds, as soon as traffic went from one switch port to another.
+  */
+ static inline struct mtk_tx_dma *mtk_tx_next(struct mtk_eth *eth,
+ 					     struct mtk_tx_ring *ring,
+ 					     struct mtk_tx_dma *txd)
+ {
+-	struct mtk_tx_dma *next;
+-
+-	if (!IS_ENABLED(CONFIG_A8_FAST_PATH) ||
+-	    !MTK_HAS_CAPS(eth->soc->caps, MTK_QDMA))
+-		return mtk_qdma_phys_to_virt(ring, txd->txd2);
+-
+-	next = (void *)txd + eth->soc->tx.desc_size;
+-	if ((void *)next >= ring->dma + ring->dma_size * eth->soc->tx.desc_size)
+-		next = ring->dma;
+-	return next;
++	return mtk_qdma_phys_to_virt(ring, READ_ONCE(txd->txd2));
+ }
+ 
+ static int mtk_tx_map(struct sk_buff *skb, struct net_device *dev,
+@@ -2614,6 +2610,10 @@ static int mtk_tx_alloc(struct mtk_eth *eth)
+ 			mtk_w32(eth, val, soc->reg_map->qdma.qtx_sch + ofs);
+ 			ofs += MTK_QTX_OFFSET;
+ 		}
++		/* the switch ports do not report their speed again after a reset */
++		for (i = 0; i < MTK_QDMA_NUM_QUEUES; i++)
++			if (eth->queue_speed[i])
++				mtk_set_queue_speed(eth, i, eth->queue_speed[i]);
+ 		val = MTK_QDMA_TX_SCH_MAX_WFQ | (MTK_QDMA_TX_SCH_MAX_WFQ << 16);
+ 		mtk_w32(eth, val, soc->reg_map->qdma.tx_sch_rate);
+ 		if (mtk_is_netsys_v2_or_greater(eth))
+@@ -3244,7 +3244,10 @@ static void mtk_tx_timeout(struct net_device *dev, unsigned int txqueue)
+ 	if (test_bit(MTK_RESETTING, &eth->state))
+ 		return;
+ 
+-	if (!mtk_hw_reset_check(eth))
++	/* MT7626: a transmitter that stood still for the whole timeout never
++	 * came back by itself, and none of the error bits was set.
++	 */
++	if (!eth->soc->any_irq && !mtk_hw_reset_check(eth))
+ 		return;
+ 
+ 	eth->netdev[mac->id]->stats.tx_errors++;
+diff --git a/drivers/net/ethernet/mediatek/mtk_eth_soc.h b/drivers/net/ethernet/mediatek/mtk_eth_soc.h
+index 104198c99..8fc5ecaf5 100644
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.h
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.h
+@@ -1276,6 +1276,7 @@ struct mtk_eth {
+ 	struct mii_bus			*mii_bus;
+ 	unsigned int			mdc_divider;
+ 	struct work_struct		pending_work;
++	int				queue_speed[MTK_QDMA_NUM_QUEUES];
+ 	unsigned long			state;
+ 
+ 	const struct mtk_soc_data	*soc;
+-- 
+2.43.0
+

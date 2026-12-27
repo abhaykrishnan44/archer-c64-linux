@@ -70,6 +70,36 @@ pub fn ask(
     Ok((code, tok.into(), body.into(), f))
 }
 
+/// `a8 update SIZE [unsigned] < file`: the same way as the page, for the owner at the console or over SSH.
+pub fn update(size: &str, unsigned: bool) -> Result<()> {
+    let c = "/run/ctl/ctl";
+    let say = |b: &str| Err(std::io::Error::other(b.to_string()));
+    let n: u64 = size.parse().map_err(|_| ErrorKind::InvalidInput)?;
+    if n > crate::flash::FW_LEN as u64 + 4096 {
+        return say("file too large for this router");
+    }
+    let (_, _, b, f) = ask(c, "upload", "", "console", size, true)?;
+    let Some(mut f) = f else { return say(&b) };
+    // one byte more than announced is enough to notice a wrong size
+    let got = std::io::copy(&mut std::io::stdin().take(n + 1), &mut f)?;
+    drop(f);
+    let (code, _, b2, _) = ask(c, "image", "", "console", "{}", false)?;
+    if got != n || code != 200 {
+        return say(&format!("not installed: {got} of {n} bytes arrived; {b2}"));
+    }
+    let u = if unsigned {
+        r#"{"unsigned":"1"}"#
+    } else {
+        "{}"
+    };
+    let (code, _, b, _) = ask(c, "flash", "", "console", u, false)?;
+    if code != 200 {
+        return say(&b);
+    }
+    println!("{b2} is being written, the router restarts by itself");
+    Ok(())
+}
+
 enum Stream {
     Plain(TcpStream),
     Tls(Tls),
@@ -566,7 +596,12 @@ impl Conn {
             return Ok(None);
         }
         let public = matches!(cmd, "hello" | "login" | "setup");
-        if r.len > if public { 2048 } else { BODY } {
+        let most = match cmd {
+            "setup" => 8192, // may bring the keys of the management tunnel
+            _ if public => 2048,
+            _ => BODY,
+        };
+        if r.len > most {
             self.inb.clear();
             self.err(413, "too much data");
             return Ok(None);

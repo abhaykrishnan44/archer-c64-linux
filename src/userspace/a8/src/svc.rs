@@ -632,26 +632,32 @@ pub fn dropbear(c: &Conf) -> Option<Spec> {
     let keys = c
         .list("ssh.key")
         .fold(String::new(), |s, (_, k)| s + k + "\n");
+    let at = format!("{}:22", lan(c).0);
+    let far = format!("{}:22", c.get("mgmt.ip"));
+    let mut a = vec![
+        "/sbin/dropbear",
+        "-F",
+        "-E",
+        "-s",
+        "-j",
+        "-T",
+        "4",
+        "-I",
+        "1800",
+        "-r",
+        "/run/a8/ssh_host",
+        "-D",
+        "/run/ssh",
+        "-p",
+        &at,
+    ];
+    if c.on("mgmt.on") {
+        a.extend(["-p", &far])
+    }
     Some(spec(
         "ssh",
         -200,
-        &[
-            "/sbin/dropbear",
-            "-F",
-            "-E",
-            "-s",
-            "-j",
-            "-T",
-            "4",
-            "-I",
-            "1800",
-            "-p",
-            &format!("{}:22", lan(c).0),
-            "-r",
-            "/run/a8/ssh_host",
-            "-D",
-            "/run/ssh",
-        ],
+        &a,
         vec![
             f("/run/a8/ssh_host", key),
             f("/run/ssh/authorized_keys", keys),

@@ -92,6 +92,9 @@ fn main() {
             (Some("channel"), a @ [_, _, _, _]) => radio::channel(a),
             (Some("resolve"), [h, s]) => dns::resolve(h, s),
             (Some("lookup"), [n, s]) => dns::lookup(n, s),
+            (Some("update"), [n, a @ ..]) => {
+                web::update(n, a.first().is_some_and(|x| x == "unsigned"))
+            }
             (Some(c), a) if c.starts_with('-') || c.is_empty() || a.len() > 1 => {
                 usage();
                 Ok(())
@@ -123,6 +126,6 @@ fn main() {
 }
 fn usage() {
     println!(
-        "a8 status | devices | log | config | set '{{\"key\":\"value\"}}' | factory | reboot   (as root on the router)"
+        "a8 status | devices | log | config | set '{{\"key\":\"value\"}}' | factory | reboot | update SIZE [unsigned] < file   (as root on the router)"
     )
 }

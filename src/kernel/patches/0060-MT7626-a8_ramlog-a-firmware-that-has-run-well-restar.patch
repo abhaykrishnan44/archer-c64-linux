@@ -1,0 +1,134 @@
+From 2c46e27d71d7708238d60be6f0535fc67c46f06a Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sun, 27 Dec 2026 08:24:23 +0000
+Subject: [PATCH 60/60] MT7626: a8_ramlog: a firmware that has run well
+ restarts after a crash
+
+The router program writes 1 to the parameter 'proven' after ten good minutes. The
+boot stub then starts Linux again after a crash, at most three times in a row. The
+end of the text before the crash is in /proc/a8_crash.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/soc/mediatek/a8_ramlog.c | 63 ++++++++++++++++++++++++++++++++
+ 1 file changed, 63 insertions(+)
+
+diff --git a/drivers/soc/mediatek/a8_ramlog.c b/drivers/soc/mediatek/a8_ramlog.c
+index 41a7c5dab..9f78a8f12 100644
+--- a/drivers/soc/mediatek/a8_ramlog.c
++++ b/drivers/soc/mediatek/a8_ramlog.c
+@@ -33,6 +33,8 @@
+ #include <linux/panic.h>
+ #include <linux/phy.h>
+ #include <linux/platform_device.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
+ #include <linux/reboot.h>
+ #include <linux/serial_core.h>
+ #include <asm/fixmap.h>
+@@ -41,6 +43,10 @@
+ #define A8_RGU		0x10212000
+ #define A8_NONRST2	0x24
+ #define A8_TAG		0xa8d00000	/* src/kernel/diag/diag.c: | state << 16 */
++#define A8_STATE(v)	(((v) & 0xfff00000) == A8_TAG ? (v) >> 16 & 15 : 0)
++#define A8_RAN		2
++#define A8_AGAIN	4		/* + 0..2 tries left: started after a crash */
++#define A8_PROVEN	8		/* has run well: after a crash, start again */
+ #define A8_KEEP		0x41a00000	/* its copy of the marker: magic, state, ~state */
+ 
+ static phys_addr_t a8_log;
+@@ -84,6 +90,36 @@ static void a8_ram_write(struct console *con, const char *s, unsigned int n)
+ 	mb();
+ }
+ 
++/* the end of the text before a crash, saved before our first line goes over it */
++static char a8_old[6144];
++static u32 a8_old_len;
++
++static void __init a8_save_old(void)
++{
++	u32 v, pos, i;
++
++	v = readl(a8_window(A8_RGU) + A8_NONRST2);
++	i = A8_STATE(v);
++	pos = (v & 0xffff) * 16;
++	if (i < A8_AGAIN || i > A8_AGAIN + 2 || !pos || pos > a8_size)
++		return;
++	a8_old_len = min_t(u32, pos, sizeof(a8_old));
++	for (i = 0; i < a8_old_len; i++) {
++		phys_addr_t pa = a8_log + pos - a8_old_len + i;
++
++		a8_old[i] = readb_relaxed(a8_window(pa) + (pa & ~PAGE_MASK));
++	}
++	/* in this case the boot stub has left that to us */
++	for (i = 0; i < a8_size; i += 4)
++		writel_relaxed(0, a8_window(a8_log + i) + ((a8_log + i) & ~PAGE_MASK));
++}
++
++static int a8_crash_show(struct seq_file *m, void *v)
++{
++	seq_write(m, a8_old, a8_old_len);
++	return 0;
++}
++
+ static int __init a8_ram_setup(struct earlycon_device *dev, const char *opt)
+ {
+ 	if (!dev->port.mapbase)
+@@ -91,6 +127,7 @@ static int __init a8_ram_setup(struct earlycon_device *dev, const char *opt)
+ 	a8_log = dev->port.mapbase;
+ 	if (dev->options[0])
+ 		a8_size = clamp_t(u32, simple_strtoul(dev->options, NULL, 0), 0x2000, A8_RAMLOG_SIZE);
++	a8_save_old();
+ 	dev->con->write = a8_ram_write;
+ 	return 0;
+ }
+@@ -165,6 +202,29 @@ static struct notifier_block a8_mdio_nb = { .notifier_call = a8_probe_note };
+ static bool a8_page;
+ module_param_named(page, a8_page, bool, 0644);
+ 
++static void a8_mark(u32 state)
++{
++	u32 __iomem *keep = ioremap(A8_KEEP, 16);
++
++	writel(A8_TAG | state << 16 | (readl(a8_rgu + A8_NONRST2) & 0xffff), a8_rgu + A8_NONRST2);
++	if (!keep)
++		return;
++	writel(state, keep + 1);
++	writel(~state, keep + 2);
++	iounmap(keep);
++}
++
++/* The router program writes 1 here once this firmware has run well for a while */
++static int a8_proven_set(const char *val, const struct kernel_param *kp)
++{
++	if (!a8_log || !a8_rgu)
++		return -ENODEV;
++	a8_mark(A8_PROVEN);
++	return 0;
++}
++static const struct kernel_param_ops a8_proven_ops = { .set = a8_proven_set };
++module_param_cb(proven, &a8_proven_ops, NULL, 0200);
++
+ /* Only an orderly restart gets here; panic() and the watchdog do not. */
+ static int a8_restart_note(struct notifier_block *nb, unsigned long event, void *cmd)
+ {
+@@ -172,6 +232,7 @@ static int a8_restart_note(struct notifier_block *nb, unsigned long event, void
+ 
+ 	if (a8_page) {
+ 		pr_info("a8: next start shows the page\n");
++		a8_mark(A8_RAN);
+ 		return NOTIFY_DONE;
+ 	}
+ 	pr_info("a8: restart on purpose\n");
+@@ -214,6 +275,8 @@ fs_initcall(a8_stage_drivers);
+ static int __init a8_stage_late(void)
+ {
+ 	a8_stage_set(5);
++	if (a8_old_len)
++		proc_create_single("a8_crash", 0400, NULL, a8_crash_show);
+ 	return 0;
+ }
+ late_initcall(a8_stage_late);
+-- 
+2.43.0
+

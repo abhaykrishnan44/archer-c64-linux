@@ -24,6 +24,9 @@
  * clears the marker when it restarts on purpose (drivers/soc/mediatek/a8_ramlog.c).
  * After a panic, a hang or a watchdog restart the marker is still there, and this
  * start shows the page with the log instead; the start after that is Linux again.
+ * A firmware that has run well for ten minutes is trusted more: Linux sets PROVEN,
+ * and then a crash starts Linux again. Only the fourth crash in a row, each before
+ * ten good minutes, leads to the page, where the router waits for somebody.
  * No cable pulses: the switch stays in reset, as the A8's factory loader left it.
  */
 #include "desc.h"
@@ -72,6 +75,9 @@ typedef unsigned short u16;
 #define TAG		0xa8d00000u		/* | state << 16 | Linux progress */
 #define ARMED		1u
 #define RAN		2u
+#define AGAIN		4u	/* + tries left: Linux, started after a crash */
+#define TRIES		2u	/* after the first one */
+#define PROVEN		8u	/* set by Linux, drivers/soc/mediatek/a8_ramlog.c */
 
 #define GPT4		0x10004048u		/* U-Boot's 10 MHz counter */
 #define TICKS_MS	10000u
@@ -613,6 +619,21 @@ static u32 load(const struct a8_seg *s)
 	return 0;
 }
 
+#ifdef ROUTER
+/* End of the newest text: before "\n<<<< newest", or else at the first zero */
+static u32 klog_end(void)
+{
+	u32 p;
+
+	for (p = KLOG; p < KLOG_END - 8 && *(volatile u8 *)p; p++)
+		if (*(volatile u8 *)p == '<' && *(volatile u8 *)(p + 1) == '<' &&
+		    *(volatile u8 *)(p + 3) == '<' && *(volatile u8 *)(p + 5) == 'n' &&
+		    *(volatile u8 *)(p + 7) == 'w')
+			break;
+	return p - KLOG;
+}
+#endif
+
 static void linux_test(const struct a8_desc *d)
 {
 	u32 p;
@@ -631,7 +652,8 @@ static void linux_test(const struct a8_desc *d)
 		puts("kernel or device tree is damaged\n");
 		return;
 	}
-	for (p = KLOG; p < KLOG_END; p += 4)
+	/* started after a crash: Linux saves the old text, then clears it itself */
+	for (p = KLOG; p < KLOG_END && !(rd(RGU_NONRST2) & 0xffffu); p += 4)
 		wr(0, p);
 	led(1);
 	puts("starting Linux, watchdog 31 s\n\n== console of Linux\n");
@@ -691,7 +713,19 @@ void stub_main(u32 caller)
 	say("called from ", caller);
 	registers();
 	/* LINUX_FIRST: also without a marker, so at every power-on */
-	if ((s == ARMED || (LINUX_FIRST && s != RAN)) && d->magic == A8_DESC_MAGIC && d->kernel.len && d->dtb.len) {
+	if ((s == ARMED || (LINUX_FIRST && s != RAN && s != AGAIN)) && d->magic == A8_DESC_MAGIC && d->kernel.len && d->dtb.len) {
+#ifdef ROUTER
+		if (s == PROVEN || (s > AGAIN && s <= AGAIN + TRIES)) {
+			puts("crash, but this firmware is proven: Linux again\n");
+			/* Linux saves the end of the old text, which is found
+			 * by the low half of the register */
+			n = rd(RGU_NONRST2) & 0xffffu;
+			if (!n)		/* the watchdog clears it */
+				n = klog_end() >> 4;
+			state_set(s == PROVEN ? AGAIN + TRIES : s - 1);
+			wr(rd(RGU_NONRST2) | n, RGU_NONRST2);
+		} else
+#endif
 		state_set(RAN);		/* before the risk: next start is the page */
 		linux_test(d);
 #ifdef ROUTER
@@ -700,7 +734,7 @@ void stub_main(u32 caller)
 		restart();
 #endif
 	}
-	if (s == RAN)
+	if (s == RAN || s == AGAIN)
 		say("back after the test; Linux console bytes, by the register: ",
 		    (rd(RGU_NONRST2) & 0xffffu) << 4);
 	state_set(LINUX_FIRST ? 0 : ARMED);

@@ -1,6 +1,6 @@
 # The kernel
 
-Linux 6.12.113 with 58 patches in `src/kernel/patches/`, applied in order.
+Linux 6.12.113 with 60 patches in `src/kernel/patches/`, applied in order.
 
 | Patches | What | From |
 |---|---|---|
@@ -11,6 +11,7 @@ Linux 6.12.113 with 58 patches in `src/kernel/patches/`, applied in order.
 | 0034-0036 | the radio, see [wifi.md](wifi.md) | this project |
 | 0037-0050 | port separation, crash log, fixes from running on the real router | this project |
 | 0051-0058 | speed | this project |
+| 0059-0060 | a stopped Ethernet transmitter; restart after a crash | this project |
 
 The MT7626 is a close relative of the MT7629, which Linux knows. Most drivers needed little more than a new name. The hard parts were starting the Ethernet side from cold, and the radio.
 
@@ -71,7 +72,9 @@ For the other direction: the switch tag now sits behind the packet, so the hardw
 
 Memory is slow: 140-230 ns for each cache miss. A TCP packet costs about 20,000 cycles. At full load the processor is the limit.
 
-**The wired internet port has not been measured.**
+**Wired internet port**, 0.3-r8, 3 to 5 connections with one wired computer: 757-801 Mbit/s down, 504-608 up. Both ways at once: 747-759 down and 409-502 up.
+
+**A mistake of ours, in versions before 0.3-r8:** one of the "fewer slow reads" took the transmit descriptors for a row. They are one only until the hardware gives them back in another order, which happens as soon as two switch ports are busy. Traffic from a home port to the wired internet port then stopped the transmitter within seconds. The driver saw the timeout, found none of its error bits set, and did nothing. Patch 0059 follows the links in the descriptors again, and resets the engine after every timeout.
 
 ### Hardware acceleration
 

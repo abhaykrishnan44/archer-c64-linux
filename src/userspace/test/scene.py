@@ -7,8 +7,8 @@ so = lambda: {'lib/ld-musl-arm.so.1': rd(O + '/libc.so'), 'lib/libc.so': '->ld-m
 def serve(v, port, text, name='web'):
     """tiny web server in a test machine; text may use $TCPREMOTEADDR"""
     v.sh("cat > /bin/%s <<'X'\n#!/bin/sh\nwhile read a && [ ${#a} -gt 1 ]; do :; done\nprintf \"HTTP/1.0 200 OK\\r\\n\\r\\n%s\\n\"\nX" % (name, text)); v.sh('chmod +x /bin/%s; tcpsvd 0 %d /bin/%s 2>/dev/null &' % (name, port, name))
-def isp_vm():
-    return VM('isp', ['-initrd', initrd('isp', {**so(), 'bin/dnsmasq': rd(O + '/dnsmasq')}), '-append', 'console=ttyAMA0 quiet mac80211_hwsim.radios=0 rdinit=/init', *nic(5001, '02:00:00:00:00:b1'), *slirp()])
+def isp_vm(files={}):
+    return VM('isp', ['-initrd', initrd('isp', {**so(), 'bin/dnsmasq': rd(O + '/dnsmasq'), 'bin/dbclient': rd(O + '/ssh-test'), 'bin/dropbearkey': '->dbclient', **files}), '-append', 'console=ttyAMA0 quiet mac80211_hwsim.radios=0 rdinit=/init', *nic(5001, '02:00:00:00:00:b1'), *slirp()])
 def isp_up(v):
     v.wait('READY', 60); time.sleep(.5)
     v.sh('for i in /sys/class/net/eth*; do case $(cat $i/address) in *b1) W=${i##*/};; *) U=${i##*/};; esac; done; ip link set $W up; ip link set $U up; ip addr add 10.0.2.15/24 dev $U; echo 1 > /proc/sys/net/ipv4/ip_forward; ip addr add 198.51.100.1/24 dev $W')
@@ -64,10 +64,10 @@ def strangers(c, home):
         if 429 in got: break
     source(c, home.split('.')[-1]); return got
 class Scene: pass
-def scene(setup=True, isp=True, **kw):
+def scene(setup=True, isp=True, files={}, **kw):	# files: extra ones for the provider's machine
     s = Scene(); s.wan = Wire(5001, '02:00:00:00:00:99'); s.lan = Wire(5002, '02:00:00:00:00:98'); s.I = Isp(s.wan); s.dot = Dot('good')
     s.r = router(**kw); s.c = client_vm()
-    if isp: s.v = isp_vm(); isp_up(s.v)
+    if isp: s.v = isp_vm(files); isp_up(s.v)
     client_up(s.c); shell(s.r); s.L = lease(s.c); s.w = Web(); until(lambda: s.w('hello')[0] == 200, 20)
     if setup: print('setup', s.w('setup', {'password': PW, 'ssid': 'Haus', 'key': KEY}))
     if setup and isp: print('online', until(lambda: s.w('status')[1]['wan']['ip'], 30))

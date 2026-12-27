@@ -29,6 +29,7 @@ pub struct Fw {
     pub ping: bool,
     pub force_dns: bool,
     pub wg: Option<(&'static str, u16)>, // server interface and port
+    pub mgmt: Option<(&'static str, Ipv4Addr)>, // management tunnel and the only address that may use it
     pub vpn: Option<(&'static str, bool)>, // client interface, true = everything that is passed on must use it
     pub fwd: Vec<Fwd>,
     pub holes: Vec<Hole>,
@@ -263,6 +264,12 @@ fn build(f: &Fw, offload: bool) -> Vec<Msg> {
         b.rule("in", r().iif(g).go(V::Jump("in_guest")))
     }
     b.rule("in", r().iif(&f.wan).go(V::Jump("in_wan")));
+    // nothing else from there, and nothing is passed on from or to it
+    if let Some((m, hub)) = f.mgmt {
+        let from = || r().v4().iif(m).load(1, 12, 4).cmp(0, &hub.octets());
+        b.rule("in", from().l4(TCP).dport((22, 22)).ok());
+        b.rule("in", from().icmp(1, (8, 8)).ok())
+    }
 
     for c in ["in_lan", "in_guest"] {
         for p in [53, 67, 547] {

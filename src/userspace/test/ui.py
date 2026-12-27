@@ -5,7 +5,7 @@ import sys; sys.path.insert(0, '/w/src/userspace/test')
 from scene import *
 import base64, websocket, urllib.request
 OUT = B + '/lab/ui'; os.makedirs(OUT, exist_ok=True); [os.unlink(f'{OUT}/{f}') for f in os.listdir(OUT)]
-s = scene(setup=False, cmd='mac80211_hwsim.radios=2')
+s = scene(setup=False, files={'hub.sh': rd('/w/tools/hub-add-router.sh')}, cmd='mac80211_hwsim.radios=2')
 br = subprocess.Popen(['chromium', '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--remote-debugging-port=9222', '--remote-allow-origins=*', '--user-data-dir=/tmp/ch', '--host-resolver-rules=MAP 192.168.77.1:80 127.0.0.1:8080', 'about:blank'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 tab = until(lambda: [t for t in json.load(urllib.request.urlopen('http://127.0.0.1:9222/json')) if t['type'] == 'page'][0], 40); ws = websocket.create_connection(tab['webSocketDebuggerUrl'], timeout=40); N = [0]; errs = []
 def cdp(m, **p):
@@ -34,9 +34,24 @@ for d in ('Page', 'Runtime', 'Log'): cdp(d + '.enable')
 SZ = (390, 844); cdp('Emulation.setDeviceMetricsOverride', width=390, height=844, deviceScaleFactor=1, mobile=True)
 cdp('Page.navigate', url='http://192.168.77.1/'); until(lambda: js("!!document.querySelector('form')"), 30); shot('01-setup-phone'); print(text()[:900]); check('set-up page: accessibility basics', not (b := js(A11Y)), b)
 
-fill({'password': PW, 'again': PW + 'x', 'ssid': 'Haus', 'key': KEY}); click('Finish'); time.sleep(.5); check('typing error is explained', 'not the same' in text())
-fill({'again': PW}); click('Finish'); check('set-up by typing', until(lambda: 'Welcome' not in text() and js("!document.getElementById('nav').hidden"), 40), text()[:300]); lease(s.c); time.sleep(6)
-for k in range(3): w = Web(); w('login', {'password': PW}); break
+# the owner's server makes the text for two routers: one before its tunnel exists, one while it runs
+v = s.v; v.sh('mkdir -p /root /.ssh; dropbearkey -t ed25519 -f /tmp/hk >/dev/null 2>&1'); hkey = re.search(r'ssh-ed25519 \S+', v.sh('dropbearkey -y -f /tmp/hk'))[0]
+hub = lambda name, host, key=hkey: v.sh(f'DIR=/tmp/wg sh /hub.sh {name} {host} "{key}" 2>&1; echo rc $?')
+check('hub: a server name, a wrong key and a wrong name are refused', all('rc 1' in hub(*x) for x in (('one', 'hub.example:51821'), ('one', '198.51.100.1'), ('one', '198.51.100.1:51821', 'nonsense'), ('"o;ne"', '198.51.100.1:51821'))))
+one = hub('one', '198.51.100.1:51821'); v.sh("grep -v 'Address\\|MTU' /tmp/wg/a8mgmt.conf > /tmp/wg/s; ip link add a8mgmt type wireguard; wg setconf a8mgmt /tmp/wg/s; ip addr add 10.0.9.1/32 dev a8mgmt; ip link set a8mgmt up; ip route add 10.0.9.2/32 dev a8mgmt")
+two = hub('two', '203.0.113.77:51821'); check('hub: two routers, two addresses', 'Address = 10.0.9.2' in one and 'Address = 10.0.9.3' in two and 'rc 0' in one and 'rc 0' in two, (one, two)); check('hub: the same name twice is refused', 'already' in hub('two', '198.51.100.1:51821')); two = two[two.index('[Interface]'):two.index('rc 0')]
+vis = lambda n: js(f"document.querySelector('[name=\"{n}\"]').offsetParent!==null"); click_ = lambda: (click('Finish'), time.sleep(1))
+GOOD = {'user': 'chefin', 'password': PW, 'again': PW, 'ssid': 'Haus', 'key': KEY}
+check('only what is needed is shown', not any(vis(n) for n in ('wan.user', 'wan.ip', 'uplink.ssid', 'text', 'host')))
+fill({**GOOD, 'again': PW + 'x'}); click_(); check('typing error is explained', 'not the same' in text())
+fill({'again': PW, 'src': 'wifi', 'far': True}); js("document.querySelector('[name=far]').dispatchEvent(new Event('change'))"); check('other Wi-Fi and tunnel: their fields appear', vis('uplink.ssid') and vis('text') and vis('host') and not vis('wan.user')); b = js(A11Y); check('all fields: accessibility basics', not b, b); shot('02-setup-all-phone')
+click_(); check('missing connection text is explained', 'Paste the connection text' in text()); fill({'text': two.replace('PublicKey', 'Nothing')}); click_(); check('incomplete connection text is explained', 'PublicKey is missing' in text(), text()[-300:])
+fill({'text': two}); click_(); check('other Wi-Fi without its name is explained', 'needs the name and the password' in text(), text()[-300:])
+fill({'src': 'pppoe'}); check('PPPoE fields appear', vis('wan.user') and not vis('uplink.ssid')); click_(); check('PPPoE without a password is explained', 'needs a user name' in text(), text()[-300:])
+fill({'src': 'dhcp', 'host': '198.51.100.1:51821'}); click('Finish'); check('afterwards: which Wi-Fi to join', until(lambda: 'join Haus' in text(), 5, .1), text()[:300]); check('set-up by typing', until(lambda: 'Welcome' not in text() and js("!document.getElementById('nav').hidden"), 40), text()[:300]); lease(s.c)
+ssh = lambda a: v.sh(f"dbclient -y -y -T -i /tmp/hk root@{a} 'a8 status' </dev/null 2>&1", 25)
+check('the tunnel from the set-up page works: SSH from the hub', until(lambda: '"version"' in ssh('10.0.9.3'), 60, 2), ssh('10.0.9.3')); time.sleep(3)
+for k in range(3): w = Web(); w('login', {'user': 'chefin', 'password': PW}); break
 w('set', {'guest.on': '1', 'guest.ssid': 'Gast', 'guest.key': 'gast zugang 1', 'fwd.0': '1|Web server|tcp|8000|192.168.77.205|80', 'wg.on': '1', 'dns.block': '1', 'dns.list.0': 'https://lists.example/ads.txt', 'vpn.on': '0'}); time.sleep(5)
 for size, SZ in (('phone', (390, 844)), ('desktop', (1200, 800)), ('narrow', (320, 640))):
     cdp('Emulation.setDeviceMetricsOverride', width=SZ[0], height=SZ[1], deviceScaleFactor=1, mobile=SZ[0] < 600)
@@ -61,8 +76,13 @@ conf = js("[...document.querySelectorAll('pre')].map(p=>p.textContent).filter(t=
 check('QR code read by an independent decoder gives the exact configuration', z.strip() == conf.strip() and 'PrivateKey' in z, (z[:80], conf[:80])); print('QR text length', len(conf))
 os.unlink(OUT + '/qr-phone.png')
 js("location.hash='wifi'"); time.sleep(1); ch = js("[...document.querySelector('[name=\"wifi.chan5\"]').options].map(o=>o.value).join(' ')"); check('5 GHz list has only allowed channels', ch == '0 36 40 44 48 149 153 157 161 165', ch)
-js("location.hash='sys'"); time.sleep(1); click('Upload and check'); time.sleep(.5); check('update without a file is explained', 'Choose a file first' in text())
-click('Log out'); check('log out', until(lambda: 'Log in' in text(), 10)); check('nothing private left on the page', KEY not in js('document.documentElement.outerHTML')); fill({'password': 'wrong wrong wrong'}); click('Log in'); time.sleep(3); check('wrong password is explained', 'wrong password' in text().lower(), text()); shot('login-phone')
+js("location.hash='sys'"); check('System page: tunnel connected', until(lambda: 'Management from far away' in text() and 'Connected' in text(), 10)); shot('sys-tunnel-phone')
+TF = "document.querySelector('[name=\"mgmt.on\"]').closest('form').requestSubmit()"
+fill({'mgmt.host': '198.51.100.1:51999'}); js(TF); check('another server address', until(lambda: w('config')[1]['mgmt.host'] == '198.51.100.1:51999', 10)); time.sleep(2); v.sh('wg set a8mgmt listen-port 51999'); check('the tunnel follows it', until(lambda: '"version"' in ssh('10.0.9.3'), 60, 2))
+fill({'t': one[one.index('[Interface]'):one.index('rc 0')]}); v.sh('wg set a8mgmt listen-port 51821'); js(TF); check('a new connection text replaces the old one', until(lambda: w('config')[1]['mgmt.ip'] == '10.0.9.2', 10), text()[-600:]); check('and works', until(lambda: '"version"' in ssh('10.0.9.2'), 60, 2)); k = w('config')[1]; check('the same SSH key is not stored twice', 'ssh.key.1' not in k and k['ssh.key.0'] == hkey)
+js("location.hash='home'"); time.sleep(.5); js("location.hash='sys'"); time.sleep(1.5); click('Upload and check'); time.sleep(.5); check('update without a file is explained', 'Choose a file first' in text())
+click('Log out'); check('log out', until(lambda: 'Log in' in text(), 10)); check('nothing private left on the page', KEY not in js('document.documentElement.outerHTML')); fill({'user': 'chefin', 'password': 'wrong wrong wrong'}); click('Log in'); time.sleep(3); check('wrong password is explained', 'wrong user name or password' in text().lower(), text()); shot('login-phone')
+fill({'user': 'admin', 'password': PW}); click('Log in'); time.sleep(3); check('right password, wrong name', 'wrong user name or password' in text().lower()); fill({'user': 'chefin'}); click('Log in'); check('logged in with the chosen name', until(lambda: js("!document.getElementById('nav').hidden"), 15), text()[:200])
 check('no script errors', not [e for e in errs if '400' not in e and '401' not in e], errs[:5])
 r = s.r; print(r.sh('free'))
 print(f'{sum(x[1] for x in res)} of {len(res)} passed; failed: {[n for n, ok in res if not ok]}')

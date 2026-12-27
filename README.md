@@ -21,7 +21,7 @@ Not here, on purpose: **finished firmware files.** Wi-Fi needs closed radio soft
 
 ## What works
 
-On the real router (versions 0.3-r4 to 0.3-r6, December 2026):
+On the real router (versions 0.3-r4 to 0.3-r9, December 2026):
 
 | | Result |
 |---|---|
@@ -30,15 +30,19 @@ On the real router (versions 0.3-r4 to 0.3-r6, December 2026):
 | 2.4 GHz access point, WPA3, 20 MHz | 74-82 Mbit/s from the internet, 98-112 to it, with a two-stream client |
 | 5 GHz access point, 80 MHz | about 620 Mbit/s from a two-stream client to a wired computer |
 | Another Wi-Fi network on 5 GHz as the internet source, a wired computer behind it | about 700 Mbit/s down, 280-540 up, depending on the time of day |
+| Internet over the wired port (DHCP), a wired computer behind it | about 800 Mbit/s down, 500-600 up |
 | WireGuard client with all traffic through it, WireGuard server, guest network (IPv4) | works, in short tests |
+| First-time set-up over the set-up Wi-Fi: login, internet source (cable, another Wi-Fi network), own Wi-Fi, management tunnel | works, done twice from an erased state |
 | Admin page, saving settings, firmware update from the page, restart after a crash | works |
+| SSH from far away through the management tunnel | works, tested through one relay server |
 
 Speeds are single measurements in one home. Yours will differ.
 
-**Only tested in emulation, never on the real router:** the wired internet port, PPPoE, IPv6, traffic shaping, port forwarding, and the reset button while this firmware is running.
+**Only tested in emulation, never on the real router:** PPPoE and VLAN on the wired internet port, IPv6 for the home network, traffic shaping, port forwarding, and the reset button while this firmware is running.
 
 ## Known problems
 
+- **Versions before 0.3-r8: do not use the wired internet port.** Uploads from a wired computer stopped all wired ports for good within seconds, until a restart. Fixed in patch 0059.
 - 2.4 GHz channels 1-3 often send badly on this unit. "Automatic" does not choose them.
 - Once in about 38 starts, the router's own 5 GHz network sent no broadcasts until it was switched off and on. The cause is not known.
 - The speed towards a client on the router's own 5 GHz network was uneven after one start.

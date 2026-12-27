@@ -2,7 +2,7 @@
 //! Settings: one table of allowed keys and types, a line based text format, and strict checks.
 //! Nothing gets into the store, a generated file or a command line without passing `check`.
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 pub enum T {
     Int(u32, u32),
@@ -84,6 +84,7 @@ const PROTO: T = One(&["tcp", "udp", "both"]);
 pub static DEFS: &[Def] = &[
     i("setup.done", Bool, "0"),
     i("admin.pass", Str(0, 128), ""),
+    i("admin.name", Str(1, 32), "admin"),
     i("time.last", Str(0, 12), ""),
     d("sys.name", Host, "router"),
     d("sys.console", Bool, "1"),
@@ -174,6 +175,14 @@ pub static DEFS: &[Def] = &[
     d("vpn.host", HostPort, ""),
     d("vpn.nets", Nets, "0.0.0.0/0"),
     d("vpn.dns", Nets, ""),
+    // the owner's way in from elsewhere: the router calls a fixed address, and only SSH from that one machine comes back
+    d("mgmt.on", Bool, "0"),
+    s("mgmt.key", Key32),
+    d("mgmt.ip", Ip4, ""),
+    d("mgmt.hub", Ip4, ""),
+    d("mgmt.peer", Key32, ""),
+    s("mgmt.psk", Key32),
+    d("mgmt.host", HostPort, ""),
     d("sqm.on", Bool, "0"),
     d("sqm.down", Int(0, 1000000), "0"),
     d("sqm.up", Int(0, 1000000), "0"),
@@ -487,6 +496,14 @@ impl Conf {
         if self.get("wan.proto") == "static" {
             nets.push(("internet address", net("wan.ip")))
         }
+        if self.on("mgmt.on") {
+            for (n, k) in [("tunnel address", "mgmt.ip"), ("tunnel hub", "mgmt.hub")] {
+                nets.push((
+                    n,
+                    self.get(k).parse().ok().map(|a: Ipv4Addr| (a.into(), 32)),
+                ))
+            }
+        }
         for (i, (n, a)) in nets.iter().enumerate() {
             let Some((a, p)) = a else {
                 return Err(format!("the {n} has no address"));
@@ -542,6 +559,21 @@ impl Conf {
                 .any(|k| self.get(k).is_empty())
         {
             return Err("the VPN connection is missing its keys, address or server".into());
+        }
+        if self.on("mgmt.on") {
+            if ["mgmt.key", "mgmt.peer"]
+                .iter()
+                .any(|k| self.get(k).is_empty())
+                || self.get("mgmt.host").parse::<SocketAddr>().is_err()
+            {
+                return Err(
+                    "the management tunnel needs its keys and a server given as address:port"
+                        .into(),
+                );
+            }
+            if !self.on("ssh.on") {
+                return Err("the management tunnel is of no use without SSH".into());
+            }
         }
         if self.on("ssh.on") && self.list("ssh.key").next().is_none() {
             return Err("SSH needs at least one key".into());
@@ -639,6 +671,36 @@ mod tests {
         for a in ["192.168.0.1/24", "192.168.5.1/24"] {
             let (c, bad) = Conf::parse(&format!("setup.done=1\nlan.ip={a}\n"));
             assert!(bad.is_empty() && c.get("lan.ip") == a && c.text().contains(a))
+        }
+    }
+    #[test]
+    fn management_tunnel() {
+        let mut c = Conf::default();
+        let k = b64(&[7; 32]);
+        for (n, v) in [
+            ("ssh.key.0", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGFh"),
+            ("ssh.on", "1"),
+            ("mgmt.key", k.as_str()),
+            ("mgmt.peer", k.as_str()),
+            ("mgmt.ip", "10.0.9.2"),
+            ("mgmt.hub", "10.0.9.1"),
+            ("mgmt.host", "198.51.100.1:51821"),
+            ("mgmt.on", "1"),
+        ] {
+            c.set(n, v).unwrap()
+        }
+        assert_eq!(c.consistent(), Ok(()));
+        for (n, bad) in [
+            ("ssh.on", "0"),
+            ("mgmt.key", ""),
+            ("mgmt.ip", ""),
+            ("mgmt.hub", "10.0.9.2"),
+            ("mgmt.ip", "192.168.77.9"),
+            ("mgmt.host", "hub.example:51821"), // a name would need a lookup first
+        ] {
+            let mut d = c.clone();
+            d.set(n, bad).unwrap();
+            assert!(d.consistent().is_err(), "{n}={bad}")
         }
     }
     #[test]

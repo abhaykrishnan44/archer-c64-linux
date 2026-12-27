@@ -17,21 +17,28 @@ Around it: busybox, dnsmasq, hostapd, wpa_supplicant, dropbear, pppd, odhcp6c, m
 | Settings kept in flash | works | tested, with 16 power cuts while saving |
 | Firmware update from the page | works | tested, with power cuts |
 | Front lights | work | tested |
-| Internet by cable: DHCP, fixed address, PPPoE, VLAN | not tested | tested |
-| IPv6 with prefix delegation | not tested | tested |
+| Internet by cable: DHCP | works | tested |
+| Internet by cable: fixed address, PPPoE, VLAN | not tested | tested |
+| IPv6 | the router itself: works; prefix for the home network: not tested | tested |
 | Guest network | works, short test on 2.4 GHz | tested with a wired stand-in |
 | WireGuard server with QR code, WireGuard client | works, short test with IPv4 | tested against the reference tools |
 | Port forwards, traffic shaping | start; no traffic tested | tested |
 | Block lists, encrypted lookups with certificate check | not measured separately | tested with 60,000 names |
-| SSH, keys only, off by default | starts | tested |
+| SSH, keys only, off by default | works | tested |
+| Management tunnel for SSH from far away | works | tested |
 | Reset button held for 10 seconds | not tested | not tested |
 
 ## First start
 
 1. The router is at `http://192.168.77.1`. It gives out addresses but does **not** share the internet yet.
 2. Wi-Fi is one 2.4 GHz network with WPA3. Its password is the PIN on the label of your unit. Without a readable PIN, Wi-Fi stays off.
-3. The page asks for an admin password of at least 10 characters and for a Wi-Fi name and password. Every other command is refused until then.
-4. Only then is forwarding switched on. If the firewall cannot be loaded, forwarding stays off.
+3. One page asks for everything. Every other command is refused until then.
+   - User name and password for the admin page. The password needs at least 10 characters.
+   - Where the internet comes from: a cable (automatic, PPPoE or a fixed address) or another Wi-Fi network with its name and password.
+   - Name and password of your own Wi-Fi.
+   - Optional: the management tunnel, as a text to paste and, if it moved, the server's address. See "Looking after a router from far away".
+4. All of it is saved in one step, or nothing. A device on the set-up Wi-Fi then has to join your new network.
+5. Only then is forwarding switched on. If the firewall cannot be loaded, forwarding stays off.
 
 ## Internet over another Wi-Fi network
 
@@ -48,6 +55,41 @@ VPN page, "All traffic, and stop it if the VPN is down". While it is on:
 Outside the VPN stay: the tunnel itself, the lookup of the VPN server's own name, setting the clock, and the router's DHCP or PPPoE exchange with your provider.
 
 The rules are set before any other program starts, and they stay in place while settings change. The lab checks this by watching the wire (`test/vpn.py`). It was also checked on the real router with IPv4, including a restart with the VPN on.
+
+## Looking after a router from far away
+
+A router at another place usually has no address that can be reached from outside. With the management tunnel it calls a server of yours, a hub, and SSH comes back through that. It works behind other routers, too.
+
+- The tunnel is a WireGuard interface of its own, separate from the VPN page. It carries no traffic of the home network, and the hub cannot reach devices there.
+- Only SSH and ping from the hub's one address are let in. The admin page is not.
+- It needs SSH with at least one key. While it is on, SSH cannot be switched off.
+- `mgmt.host` must be an address with a port, not a name, so that it also works when lookups do not.
+- "All traffic through the VPN" does not stop it.
+
+The easy way: run [tools/hub-add-router.sh](../tools/hub-add-router.sh) as root on the hub. It makes the keys, adds the router to the hub's WireGuard interface and prints a text. Paste that text on the router's set-up page, or later on the System page under "Management from far away". There you can also change the server's address alone, switch the tunnel off, and see whether it is connected. The text contains the router's private key, so delete it afterwards.
+
+```
+hub-add-router.sh cabin 192.0.2.1:51821 "ssh-ed25519 AAAA..."
+```
+
+To remove a router, delete its `[Peer]` part from `/etc/wireguard/a8mgmt.conf` and restart `wg-quick@a8mgmt`.
+
+By hand, over the API or on the router, in one step:
+
+```
+a8 set '{"ssh.on":"1", "ssh.key.0":"ssh-ed25519 ...", "mgmt.on":"1", "mgmt.key":"<private key of the router>", "mgmt.ip":"10.0.9.2",
+  "mgmt.hub":"10.0.9.1", "mgmt.peer":"<public key of the hub>", "mgmt.psk":"<shared key, optional>", "mgmt.host":"192.0.2.1:51821"}'
+```
+
+On the hub, WireGuard needs `10.0.9.1/32` as its own address, and the router's public key with `AllowedIPs = 10.0.9.2/32`.
+
+New firmware, from the hub's side. The file is checked as on the page; `unsigned` is only needed for a file that is not signed with your update key:
+
+```
+ssh root@10.0.9.2 "a8 update $(stat -c %s FILE.bin) unsigned" < FILE.bin
+```
+
+What it cannot do: help when the place has no internet, or when a bad firmware is installed. There is one place for the firmware in flash, so somebody then has to upload a good file on the recovery page.
 
 ## Password guessing
 

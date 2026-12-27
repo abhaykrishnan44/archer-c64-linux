@@ -49,9 +49,9 @@ if PART == 'small': # the 5 GHz radio is missing, and settings saved by the prev
     r.sh('a8 set \'{"uplink.on":"0"}\''); time.sleep(5); check('switching back to the internet port works without the radio', con(r)['wan']['cable'], con(r)['wan']); done(); sys.exit()
 wan = Wire(5001, '02:00:00:00:00:99'); lan = Wire(5002, '02:00:00:00:00:98'); I = Isp(wan); dot = Dot('good')
 r = start(4); v = isp_vm(); c = client_vm(); isp_up(v); client_up(c); lease(c); w = Web(); until(lambda: w('hello')[0] == 200, 20)
-check('set-up', w('setup', {'password': PW, 'ssid': 'A8-test', 'key': KEY})[0] == 200)
 S = lambda: w('status')[1]; W_ = lambda: S()['wan']; online = lambda t=60: until(lambda: W_()['cable'] and W_()['ip'], t); page = lambda t=20: until(lambda: (lambda o: o if 'you are' in o else None)(c.sh('wget -T 5 -q -O - http://93.184.215.5/')), t)
 on = {'uplink.on': '1', 'uplink.ssid': UP, 'uplink.key': UPKEY}
+check('set-up', w('setup', {'password': PW, 'ssid': 'A8-test', 'key': KEY})[0] == 200)
 if PART == 'guard': # the note on the flash chip that keeps a crashing radio off
     air(r); until(lambda: len(S()['radios']) == 2, 30); w('set', on); check('online over Wi-Fi', online()); b = rd(F); check('a note is on the chip before the radio takes the new job', b'radio.state=try ' in b[0x3e8000:0x3fe000])
     r.stop(); r2 = router(fresh=False, cmd='mac80211_hwsim.radios=3'); shell(r2); lease(c); until(lambda: w('hello')[0] == 200, 30); w('login', {'password': PW}); j = S(); check('after a crash in the first minute the radio stays off', 'kept off' in j['wifi'] and not j['radios'], j['wifi']); lamps(r2); lights(r2, 'radio kept off', 'on off off on off off'); check('the wired side works', j['firewall'] and w('config')[0] == 200)

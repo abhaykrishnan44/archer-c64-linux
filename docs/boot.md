@@ -56,6 +56,7 @@ Open the recovery page with the reset button and upload TP-Link's unchanged file
 | The file is damaged or for another product | the page refuses it, nothing is written | upload a good file |
 | Power fails while writing | recovery page at the next start, without the button | upload again |
 | Linux crashes or hangs while starting | restart, then the recovery page by itself, with the crash report at `/log.txt` | upload a good file |
+| Linux crashes or hangs after at least 10 good minutes | it starts again by itself, up to three times in a row; then the recovery page | read the log; upload a good file if it is at the page |
 | Nothing reacts | | recovery page with the reset button |
 | The boot loader itself is damaged | nothing at all | open the case; an SPI programmer and your own backup |
 
@@ -72,6 +73,8 @@ The third row was seen on the real router. Why a crash cannot block the way back
 **The stub** (`src/kernel/diag/`) copies the kernel to 0x41000000 and the device tree to 0x40F00000, checks both with CRC32, starts the watchdog, switches the memory unit and caches off, and jumps. It never writes flash.
 
 It also leaves a mark in memory and in a register that survives a restart. Linux clears it on an orderly restart. If the mark is still there, something crashed: the stub then opens the factory's own page and adds the log of the crash, which Linux keeps in 112 KiB of memory.
+
+**Except when the firmware has already run well.** After 10 minutes with the page and the name service running, the router marks itself as proven. A crash after that starts Linux again, so that a router far away comes back by itself. After three such restarts in a row, without 10 good minutes in between, it stops at the recovery page after all. The end of the text before the crash is in `/proc/a8_crash` and in the diagnosis file. Cutting the power clears the mark.
 
 `src/boot/stub/` holds an older and simpler version, used by some tests.
 

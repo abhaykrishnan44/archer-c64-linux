@@ -23,7 +23,13 @@ for cmd in ('config', 'status', 'devices', 'log', 'set', 'backup', 'reboot', 'fl
     s_, b = w(cmd, {'wan.proto': 'dhcp'}); check(f'before set-up "{cmd}" is refused', s_ in (401, 403, 404, 400) and s_ != 200, (s_, b))
 check('login before set-up refused', w('login', {'password': ''})[0] == 409)
 for bad in ('', 'short', 'aaaaaaaaaaaaaa', 'password1234', 'xx' + PIN + 'yy'): check(f'weak admin password {bad!r} refused', w('setup', {'password': bad, 'key': KEY})[0] == 400)
-st, j = w('setup', {'password': PW, 'ssid': 'Haus é', 'key': KEY}); check('set-up works', st == 200, j)
+full = {'user': 'chef', 'password': PW, 'ssid': 'Haus é', 'key': KEY}
+for n, x in {'an unknown setting': {'nosuch': '1'}, 'an internal setting': {'setup.done': '1'}, 'a stored password': {'admin.pass': 'x'}, 'PPPoE without a password': {'wan.proto': 'pppoe', 'wan.user': 'me'}, 'another Wi-Fi without its name': {'uplink.on': '1'}, 'a tunnel without keys': {'mgmt.on': '1', 'ssh.on': '1'}, 'a user name of 40 characters': {'user': 'x' * 40}, 'a line break': {'user': 'a\nb'}}.items():
+    s_, b = w('setup', {**full, **x}); check(f'set-up with {n} is refused', s_ in (400, 403), (s_, b))
+check('a refused set-up leaves nothing behind', w('hello')[1]['setup'] is False and w('config')[0] == 401)
+st, j = w('setup', {**full, 'sys.name': 'router', 'wan.mtu': '1492'}); check('set-up works', st == 200, j); check('with other settings in the same step', w('config')[1]['wan.mtu'] == '1492'); w('set', {'wan.mtu': '1500'})
+n = Web(); check('the user name counts', [n('login', {'password': PW, **u})[0] for u in ({}, {'user': 'admin'}, {'user': 'chef'})] == [401, 401, 200]); check('it is told inside a session only', 'user' not in Web()('hello')[1] and w('hello')[1].get('user') == 'chef')
+check('a new user name needs the password', w('passwd', {'old': 'wrong wrong', 'user': 'admin', 'password': PW})[0] == 401); check('user name changed', w('passwd', {'old': PW, 'user': 'admin', 'password': PW})[0] == 200 and Web()('login', {'password': PW})[0] == 200)
 check('session cookie is HttpOnly and SameSite', all(x in w.setc for x in ('HttpOnly', 'SameSite=Strict')), w.setc)
 check('set-up cannot be repeated', w('setup', {'password': 'other long password', 'key': KEY})[0] == 409)
 # --- internet

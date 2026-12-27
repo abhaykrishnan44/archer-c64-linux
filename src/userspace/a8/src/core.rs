@@ -159,7 +159,8 @@ struct Core {
     clock: Clock,
     vpn_ep: Option<SocketAddr>,
     vpn_try: Option<Instant>,
-    sig: [u64; 3],
+    proven: bool,
+    sig: [u64; 4],
     image: Option<File>,
     later: Option<(Later, Instant)>,
     wifi: String,
@@ -284,6 +285,19 @@ fn weak(pw: &str, pin: Option<&str>) -> Option<&'static str> {
         return Some("that password is too easy to guess");
     }
     None
+}
+
+/// One setting as it comes from the page.
+fn change(n: &mut Conf, k: &str, v: &str) -> std::result::Result<(), Reply> {
+    match conf::find(k) {
+        None => Err(err(
+            400,
+            &format!("unknown setting {}", k.chars().take(40).collect::<String>()),
+        )),
+        Some(d) if d.k == K::Internal => Err(err(403, "that setting cannot be changed here")),
+        Some(d) if d.k == K::Secret && v == MASK => Ok(()),
+        _ => n.set(k, v).map_err(|m| err(400, &m)),
+    }
 }
 
 impl Core {
@@ -1043,6 +1057,10 @@ impl Core {
             }
         }
         self.firewall();
+        if let Err(e) = self.mgmt(&c) {
+            self.sig[3] = 0;
+            self.logs(&format!("management tunnel: {e}"))
+        }
         let fwd = if self.ready() && !self.fw_error {
             "1"
         } else {
@@ -1077,6 +1095,10 @@ impl Core {
             ping: c.on("fw.ping"),
             force_dns: c.on("dns.force"),
             wg: (c.on("wg.on") && self.ready()).then(|| ("wg0", c.num("wg.port") as u16)),
+            mgmt: (c.on("mgmt.on") && self.ready())
+                .then(|| c.get("mgmt.hub").parse().ok())
+                .flatten()
+                .map(|h| ("wgmgmt", h)),
             vpn,
             fwd: c
                 .recs("fwd")
@@ -1213,6 +1235,51 @@ impl Core {
                 self.logs(&format!("traffic shaping: {e}"))
             }
         }
+    }
+    /// The owner's tunnel. It exists before SSH starts, which listens on its address. No name lookup, no VPN in between.
+    fn mgmt(&mut self, c: &Conf) -> Result<()> {
+        let on = c.on("mgmt.on") && self.ready();
+        let s = sig(&(
+            on,
+            c.iter()
+                .filter(|(k, _)| k.starts_with("mgmt."))
+                .collect::<Vec<_>>(),
+        ));
+        if s == self.sig[3] {
+            return Ok(());
+        }
+        let ip = |k: &str| c.get(k).parse::<Ipv4Addr>().ok();
+        let (true, Some(key), Some(peer), Some(me), Some(hub)) = (
+            on,
+            conf::key32(c.get("mgmt.key")),
+            conf::key32(c.get("mgmt.peer")),
+            ip("mgmt.ip"),
+            ip("mgmt.hub"),
+        ) else {
+            self.net.delete("wgmgmt");
+            self.sig[3] = s;
+            return Ok(());
+        };
+        let i = self.net.create("wgmgmt", "wireguard", 0, |_| {})?;
+        Wg::new()?.set(
+            "wgmgmt",
+            &key,
+            0,
+            &[Peer {
+                key: peer,
+                psk: conf::key32(c.get("mgmt.psk")),
+                endpoint: c.get("mgmt.host").parse().ok(),
+                keepalive: 25,
+                nets: vec![(hub.into(), 32)],
+            }],
+        )?;
+        self.net.set_addrs(i, false, &[Addr::new(me.into(), 32)])?;
+        let _ = self.net.mtu(i, 1280);
+        self.net.up(i, true)?;
+        self.net
+            .route(Some((hub.into(), 32)), false, None, i, 5, 254)?;
+        self.sig[3] = s;
+        Ok(())
     }
     fn wireguard(&mut self, c: &Conf) -> Result<()> {
         if c.on("wg.on")
@@ -1527,15 +1594,23 @@ impl Core {
             .max(all)
     }
     /// `inside`: the request comes from an open session (or from the console).
-    fn password(&mut self, ip: &str, pw: &str, inside: bool) -> std::result::Result<(), Reply> {
-        let own = inside || self.known.iter().any(|k| k == ip);
+    /// `user`: the name given at the login; None inside a session, where only the password is asked for again.
+    fn password(
+        &mut self,
+        ip: &str,
+        pw: &str,
+        user: Option<&str>,
+    ) -> std::result::Result<(), Reply> {
+        let own = user.is_none() || self.known.iter().any(|k| k == ip);
         if let Some(s) = self.locked(ip, own) {
             return Err(err(
                 429,
                 &format!("too many wrong passwords, wait {s} seconds"),
             ));
         }
-        if pw.len() <= 128 && pwcheck(self.c.get("admin.pass"), pw) {
+        // the password is always worked out, so the time does not tell whether the name was right
+        let named = user.is_none_or(|u| u == self.c.get("admin.name"));
+        if pw.len() <= 128 && pwcheck(self.c.get("admin.pass"), pw) && named {
             self.tries.retain(|t| t.ip != ip);
             return Ok(());
         }
@@ -1561,7 +1636,14 @@ impl Core {
             );
         }
         self.logs(&format!("wrong admin password from {ip}"));
-        Err(err(401, "wrong password"))
+        Err(err(
+            401,
+            if user.is_some() {
+                "wrong user name or password"
+            } else {
+                "wrong password"
+            },
+        ))
     }
     fn commit(&mut self, mut n: Conf) -> Reply {
         if let Err(m) = n.consistent() {
@@ -1704,8 +1786,12 @@ impl Core {
         let r = match cmd {
             "hello" => {
                 let mut o = Obj::new();
+                let inside = self.session(tok, ip);
+                if inside {
+                    o.s("user", self.c.get("admin.name"));
+                }
                 o.b("setup", self.ready())
-                    .b("in", self.session(tok, ip))
+                    .b("in", inside)
                     .s("name", self.c.get("sys.name"))
                     .s("version", VERSION)
                     .b("pin", self.pin.is_some());
@@ -1715,7 +1801,9 @@ impl Core {
                 if !self.ready() {
                     err(409, "set-up comes first")
                 } else {
-                    match self.password(ip, a("password"), false) {
+                    // without a name (older programs) the usual one is meant
+                    let user = j.iter().find(|x| x.0 == "user").map_or("admin", |x| &x.1);
+                    match self.password(ip, a("password"), Some(user)) {
                         Ok(()) => {
                             self.logs(&format!("admin logged in from {ip}"));
                             self.login(ip)
@@ -1724,7 +1812,7 @@ impl Core {
                     }
                 }
             }
-            "setup" => self.setup(ip, a("password"), a("ssid"), a("key")),
+            "setup" => self.setup(ip, &j),
             _ if uid != 0 && !self.session(tok, ip) => err(401, "please log in"),
             "logout" => {
                 if let Some(t) = crate::image::unhex(tok) {
@@ -1768,28 +1856,8 @@ impl Core {
             "set" => {
                 let mut n = self.c.clone();
                 for (k, v) in &j {
-                    match conf::find(k) {
-                        None => {
-                            return (
-                                err(
-                                    400,
-                                    &format!(
-                                        "unknown setting {}",
-                                        &k.chars().take(40).collect::<String>()
-                                    ),
-                                ),
-                                None,
-                            );
-                        }
-                        Some(d) if d.k == K::Internal => {
-                            return (err(403, "that setting cannot be changed here"), None);
-                        }
-                        Some(d) if d.k == K::Secret && v == MASK => {}
-                        _ => {
-                            if let Err(m) = n.set(k, v) {
-                                return (err(400, &m), None);
-                            }
-                        }
+                    if let Err(e) = change(&mut n, k, v) {
+                        return (e, None);
                     }
                 }
                 let r = self.commit(n);
@@ -1798,12 +1866,17 @@ impl Core {
                 }
                 r
             }
-            "passwd" => match self.password(ip, a("old"), true) {
+            "passwd" => match self.password(ip, a("old"), None) {
                 Err(e) => e,
                 Ok(()) => match weak(a("password"), self.pin.as_deref()) {
                     Some(m) => err(400, m),
                     None => {
                         let mut n = self.c.clone();
+                        if !a("user").is_empty()
+                            && let Err(m) = n.set("admin.name", a("user"))
+                        {
+                            return (err(400, &m.replace("admin.name", "the user name")), None);
+                        }
                         let _ = n.set("admin.pass", &pwhash(a("password")));
                         self.sess.clear();
                         let r = self.commit(n);
@@ -1900,7 +1973,11 @@ impl Core {
                     err(400, "nothing was uploaded")
                 }
             },
-            "flash" => match self.password(ip, a("password"), true) {
+            "flash" => match if uid == 0 {
+                Ok(())
+            } else {
+                self.password(ip, a("password"), None)
+            } {
                 Err(e) => e,
                 Ok(()) => match self.image.as_ref().map(sys::Map::seal) {
                     Some(Ok(m)) => match crate::image::check(&m) {
@@ -1932,7 +2009,7 @@ impl Core {
                 let r = if uid == 0 {
                     Ok(())
                 } else {
-                    self.password(ip, a("password"), true)
+                    self.password(ip, a("password"), None)
                 };
                 match r {
                     Err(e) => e,
@@ -1946,10 +2023,14 @@ impl Core {
         };
         (r, None)
     }
-    fn setup(&mut self, ip: &str, pw: &str, ssid: &str, key: &str) -> Reply {
+    /// First start: the admin's name and password, the Wi-Fi, and any other setting (where the internet comes from, the
+    /// management tunnel). All of it is saved in one step, or nothing.
+    fn setup(&mut self, ip: &str, j: &[(String, String)]) -> Reply {
         if self.ready() {
             return err(409, "already set up");
         }
+        let a = |k: &str| j.iter().find(|x| x.0 == k).map_or("", |x| x.1.as_str());
+        let (pw, ssid, key) = (a("password"), a("ssid"), a("key"));
         if let Some(m) = weak(pw, self.pin.as_deref()) {
             return err(400, m);
         }
@@ -1966,6 +2047,16 @@ impl Core {
         }
         if !self.radios.is_empty() && key.is_empty() {
             return err(400, "choose a Wi-Fi password");
+        }
+        for (k, v) in j {
+            if !matches!(k.as_str(), "password" | "user" | "ssid" | "key")
+                && let Err(e) = change(&mut n, k, v)
+            {
+                return e;
+            }
+        }
+        if let Err(m) = n.set("admin.name", a("user")) {
+            return err(400, &m.replace("admin.name", "the user name"));
         }
         let _ = n.set("admin.pass", &pwhash(pw));
         let _ = n.set("setup.done", "1");
@@ -2054,6 +2145,8 @@ impl Core {
             .n("uptime", self.boot.elapsed().as_secs())
             .n("time", now() as u64)
             .b("synced", self.clock.synced)
+            .b("crashed", last_crash().is_some())
+            .b("proven", self.proven)
             .b("online", self.carrier && self.online())
             .b("saved", self.store.persistent())
             .b("firewall", !self.fw_error);
@@ -2190,7 +2283,7 @@ impl Core {
         o.raw("radios", &d.end()).s("wifi", &self.wifi);
         if let Ok(mut g) = Wg::new() {
             let t = now() as u64;
-            for (dev, key) in [("wg0", "wg"), ("wgvpn", "vpn")] {
+            for (dev, key) in [("wg0", "wg"), ("wgvpn", "vpn"), ("wgmgmt", "mgmt")] {
                 if links.iter().any(|l| l.name == dev) {
                     let mut d = Obj::arr();
                     for s in g.stats(dev) {
@@ -2457,6 +2550,9 @@ impl Core {
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
+        if let Some(t) = last_crash() {
+            add("before the crash", &t)
+        }
         add("kernel", &crate::radio::kernel_text(48 * 1024));
         o
     }
@@ -2552,6 +2648,14 @@ impl Core {
     }
 
     fn tick(&mut self) {
+        // From now on a crash restarts the router instead of leaving it on the factory's upload page.
+        if !self.proven && self.boot.elapsed().as_secs() >= PROVEN {
+            self.proven = ["web", "dnsmasq"].iter().all(|n| {
+                self.run
+                    .iter()
+                    .any(|r| r.spec.name == *n && r.pid().is_some())
+            }) && fs::write("/sys/module/a8_ramlog/parameters/proven", "1").is_ok();
+        }
         let pipe = &self.pipe;
         svc::check(&mut self.run, &|| {
             pipe.as_ref()
@@ -2847,6 +2951,13 @@ impl Core {
 fn page_next() {
     let _ = fs::write("/sys/module/a8_ramlog/parameters/page", "1");
 }
+/// Seconds without a crash after which this firmware counts as good.
+const PROVEN: u64 = 600;
+/// The end of the kernel's messages before the last crash, if this start follows one.
+fn last_crash() -> Option<String> {
+    let t = fs::read("/proc/a8_crash").ok().filter(|t| !t.is_empty())?;
+    Some(String::from_utf8_lossy(&t).replace('\0', ""))
+}
 /// The test shell exists only in images built with A8_SHELL=1.
 const SHELL: bool = option_env!("A8_SHELL").is_some();
 fn test_limit(cmdline: &str) -> Option<u64> {
@@ -3077,7 +3188,8 @@ pub fn main() -> Result<()> {
         },
         vpn_ep: None,
         vpn_try: None,
-        sig: [0; 3],
+        sig: [0; 4],
+        proven: false,
         image: None,
         later: None,
         wifi: String::new(),
@@ -3115,6 +3227,9 @@ pub fn main() -> Result<()> {
             "at factory defaults"
         }
     ));
+    if last_crash().is_some() {
+        k.logs("RESTARTED AFTER A CRASH, the last messages before it are in the diagnosis")
+    }
     for b in bad {
         k.logs(&format!("settings: {b}"))
     }
@@ -3127,14 +3242,18 @@ pub fn main() -> Result<()> {
             "guest.on",
             "wg.on",
             "vpn.on",
-            "ssh.on",
             "dhcp.first",
             "dhcp.count",
             "wan.proto",
             "dns.mode",
             "uplink.on",
+            "mgmt.on",
+            "ssh.on", // the way in from elsewhere goes last
         ] {
             let _ = k.c.set(x, "");
+            if k.c.consistent().is_ok() {
+                break;
+            }
         }
     }
     k.lamp(0, 3);
