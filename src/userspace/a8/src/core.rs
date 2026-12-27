@@ -868,7 +868,12 @@ impl Core {
         self.fence = Some(on);
         Ok(())
     }
+    /// While a change of settings waits for its answer to reach the browser, nothing may restart a program, whatever else
+    /// happens: the main loop does all of this a moment later.
     fn refresh(&mut self) {
+        if self.apply.is_some() {
+            return;
+        }
         if let Err(e) = self.fence() {
             self.logs(&format!(
                 "VPN rules could not be set, name lookups stopped: {e}"
@@ -1126,6 +1131,9 @@ impl Core {
         dns
     }
     fn services(&mut self) {
+        if self.apply.is_some() {
+            return;
+        }
         let c = &self.c;
         let dev = self.wan().to_string();
         let dns = self.isp_dns();

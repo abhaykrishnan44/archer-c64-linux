@@ -21,7 +21,7 @@ Not here, on purpose: **finished firmware files.** Wi-Fi needs closed radio soft
 
 ## What works
 
-On the real router (versions 0.3-r4 and 0.3-r5, December 2026):
+On the real router (versions 0.3-r4 to 0.3-r6, December 2026):
 
 | | Result |
 |---|---|
