@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Only for the test of the admin page in a real browser (src/userspace/test/ui.py)
+ARG BASE=a8-build
+FROM $BASE
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends chromium zbar-tools python3-websocket fonts-dejavu-core && rm -rf /var/lib/apt/lists/*

@@ -1,0 +1,6 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# test/all: unit and mutation tests, then every scenario; one summary line each
+cd "$(dirname "$0")/.."; ./rk ./test-host.sh 2>&1 | grep "test result" | head -1
+for t in basic guest wifi wan vpn update "low 24"; do echo "$t: $(test/run $t)"; done
+docker image inspect "${A8_IMAGE:-a8-build}-browser" >/dev/null 2>&1 && { test/dkb python3 -u test/ui.py > ../../build/userspace/lab/ui.log 2>&1; echo "ui: $(tail -1 ../../build/userspace/lab/ui.log)"; }

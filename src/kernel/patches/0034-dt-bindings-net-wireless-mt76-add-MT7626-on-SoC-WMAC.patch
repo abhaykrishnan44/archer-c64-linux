@@ -1,0 +1,81 @@
+From 090e79bb6b383cc030e747fa7511728bb462ed9d Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 18:33:37 +0000
+Subject: [PATCH] dt-bindings: net: wireless: mt76: add MT7626 on-SoC WMAC
+
+The MT7626 SoC has a dual-band 802.11ac radio on its own bus. Its firmware
+runs from the first 2 MiB of DRAM, and powering it up needs a few registers
+of the shared SoC blocks.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../bindings/net/wireless/mediatek,mt76.yaml  | 35 ++++++++++++++++++-
+ 1 file changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml b/Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml
+index eabceb849..e2f3aa690 100644
+--- a/Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml
++++ b/Documentation/devicetree/bindings/net/wireless/mediatek,mt76.yaml
+@@ -25,14 +25,26 @@ properties:
+       - mediatek,mt76
+       - mediatek,mt7628-wmac
+       - mediatek,mt7622-wmac
++      - mediatek,mt7626-wmac
+       - mediatek,mt7981-wmac
+       - mediatek,mt7986-wmac
+ 
+   reg:
+     minItems: 1
+-    maxItems: 3
++    maxItems: 5
+     description:
+       MT7986 should contain 3 regions consys, dcm, and sku, in this order.
++      MT7626 should contain 5 regions, see reg-names.
++
++  reg-names:
++    description:
++      MT7626 only. All blocks but the first are shared with other drivers.
++    items:
++      - const: conn
++      - const: infracfg
++      - const: scpsys
++      - const: topckgen
++      - const: toprgu
+ 
+   interrupts:
+     minItems: 1
+@@ -47,6 +59,9 @@ properties:
+ 
+   memory-region:
+     maxItems: 1
++    description:
++      On MT7626 this must be the 2 MiB at 0x40000000, with no-map. The radio
++      firmware runs from there.
+ 
+   resets:
+     maxItems: 1
+@@ -322,3 +337,21 @@ examples:
+         clock-names = "mcu", "ap2conn";
+         memory-region = <&wmcpu_emi>;
+     };
++
++  - |
++    #include <dt-bindings/interrupt-controller/arm-gic.h>
++    #include <dt-bindings/interrupt-controller/irq.h>
++
++    wifi@18000000 {
++      compatible = "mediatek,mt7626-wmac";
++      reg = <0x18000000 0x100000>,
++            <0x10000000 0x1000>,
++            <0x10006000 0x1000>,
++            <0x10210000 0x1000>,
++            <0x10212000 0x100>;
++      reg-names = "conn", "infracfg", "scpsys", "topckgen", "toprgu";
++      interrupts = <GIC_SPI 211 IRQ_TYPE_LEVEL_LOW>;
++      memory-region = <&conn_emi>;
++      nvmem-cells = <&radio_cal>;
++      nvmem-cell-names = "eeprom";
++    };
+-- 
+2.43.0
+

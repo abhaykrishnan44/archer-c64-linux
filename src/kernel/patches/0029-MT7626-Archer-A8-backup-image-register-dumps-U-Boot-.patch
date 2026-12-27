@@ -1,0 +1,714 @@
+From db97ff471b97766e2ce9b8cded439714a530b470 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 18:32:55 +0000
+Subject: [PATCH] MT7626: Archer A8 backup image: register dumps, U-Boot
+ replay, option 0
+
+Also stop offering checksum offload that the frame engine cannot do behind
+a Realtek tag.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/mediatek/Makefile           |   3 +-
+ .../mt7626-tplink-archer-a8-v1-backup.dts     | 156 ++++++++
+ drivers/net/dsa/realtek/c80_rtl8367s.h        |   3 +-
+ drivers/net/dsa/realtek/rtl8365mb_main.c      |  60 +++-
+ drivers/net/ethernet/mediatek/mtk_eth_soc.c   |   5 +-
+ drivers/soc/mediatek/Kconfig                  |   8 +
+ drivers/soc/mediatek/Makefile                 |   1 +
+ drivers/soc/mediatek/a8_bringup.c             | 340 ++++++++++++++++++
+ 8 files changed, 569 insertions(+), 7 deletions(-)
+ create mode 100644 arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-backup.dts
+ create mode 100644 drivers/soc/mediatek/a8_bringup.c
+
+diff --git a/arch/arm/boot/dts/mediatek/Makefile b/arch/arm/boot/dts/mediatek/Makefile
+index 5645210e9..d5e08c8d8 100644
+--- a/arch/arm/boot/dts/mediatek/Makefile
++++ b/arch/arm/boot/dts/mediatek/Makefile
+@@ -2,7 +2,8 @@
+ dtb-$(CONFIG_MACH_MT7626) += \
+ 	mt7626-archer-c80-v1-ram.dtb \
+ 	mt7626-tplink-archer-a8-v1.dtb \
+-	mt7626-tplink-archer-a8-v1-inherit.dtb
++	mt7626-tplink-archer-a8-v1-inherit.dtb \
++	mt7626-tplink-archer-a8-v1-backup.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += \
+ 	mt2701-evb.dtb \
+ 	mt6580-evbp1.dtb \
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-backup.dts b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-backup.dts
+new file mode 100644
+index 000000000..3e8d0ddba
+--- /dev/null
++++ b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-backup.dts
+@@ -0,0 +1,156 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Backup-only image. The flash controller is not described at all; the flash is
++ * a read-only memory at the window that the boot ROM and U-Boot read from.
++ *
++ * Two ways to start Ethernet. The normal nodes come first. If nobody can be
++ * reached, /init unbinds them and tells "bringup" to replay U-Boot's sequence;
++ * only then do its children exist, with the drivers that ran on C80 hardware.
++ */
++#include "mt7626-tplink-archer-a8-v1.dts"
++
++/delete-node/ &qspi;
++
++/ {
++	leds {
++		/* first sign of life: this blinks as soon as Linux drivers start */
++		led-power {
++			linux,default-trigger = "timer";
++		};
++	};
++};
++
++&gmac0 {
++	local-mac-address = [02 00 00 a8 00 01];
++};
++
++&soc {
++	flash_window: flash@30000000 {
++		compatible = "mtd-rom";
++		reg = <0x30000000 0x400000>;
++		bank-width = <4>;
++		linux,mtd-name = "flash";
++	};
++
++	bringup {
++		compatible = "tplink,archer-a8-bringup";
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++		reset-gpios = <&pio 60 GPIO_ACTIVE_LOW>;
++		power-domains = <&scpsys MT7626_POWER_DOMAIN_ETHSYS>;
++		clocks = <&topckgen CLK_TOP_AXI_SEL>,
++			 <&topckgen CLK_TOP_FLASH_SEL>,
++			 <&pericfg CLK_PERI_FLASH_PD>,
++			 <&topckgen CLK_TOP_ETH_SEL>,
++			 <&topckgen CLK_TOP_F10M_REF_SEL>,
++			 <&ethsys CLK_ETH_ESW_EN>,
++			 <&ethsys CLK_ETH_GP0_EN>,
++			 <&ethsys CLK_ETH_GP1_EN>,
++			 <&ethsys CLK_ETH_GP2_EN>,
++			 <&ethsys CLK_ETH_FE_EN>,
++			 <&sgmiisys0 CLK_SGMII_TX_EN>,
++			 <&sgmiisys0 CLK_SGMII_RX_EN>,
++			 <&sgmiisys0 CLK_SGMII_CDR_REF>,
++			 <&sgmiisys0 CLK_SGMII_CDR_FB>,
++			 <&apmixedsys CLK_APMIXED_SGMIPLL>,
++			 <&apmixedsys CLK_APMIXED_ETH2PLL>;
++
++		rgmac: replayed-ethernet@1b100000 {
++			compatible = "tplink,c80-ram-pdma";
++			reg = <0x1b100000 0x20000>, <0x1b128000 0x200>,
++			      <0x1b000000 0x1000>;
++			reg-names = "fe", "sgmii", "ethsys";
++			interrupts = <GIC_SPI 223 IRQ_TYPE_LEVEL_LOW>;
++			tplink,dsa-conduit;
++
++			mdio {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				switch@1d {
++					compatible = "realtek,rtl8365mb";
++					reg = <29>;
++					tplink,c80-ram-inherit-hsgmii;
++
++					ports {
++						#address-cells = <1>;
++						#size-cells = <0>;
++
++						port@0 {
++							reg = <0>;
++							label = "wan";
++							phy-mode = "internal";
++							phy-handle = <&rphy0>;
++						};
++
++						port@1 {
++							reg = <1>;
++							label = "lan1";
++							phy-mode = "internal";
++							phy-handle = <&rphy1>;
++						};
++
++						port@2 {
++							reg = <2>;
++							label = "lan2";
++							phy-mode = "internal";
++							phy-handle = <&rphy2>;
++						};
++
++						port@3 {
++							reg = <3>;
++							label = "lan3";
++							phy-mode = "internal";
++							phy-handle = <&rphy3>;
++						};
++
++						port@4 {
++							reg = <4>;
++							label = "lan4";
++							phy-mode = "internal";
++							phy-handle = <&rphy4>;
++						};
++
++						port@6 {
++							reg = <6>;
++							ethernet = <&rgmac>;
++							phy-mode = "2500base-x";
++
++							fixed-link {
++								speed = <2500>;
++								full-duplex;
++								pause;
++							};
++						};
++					};
++
++					mdio {
++						#address-cells = <1>;
++						#size-cells = <0>;
++
++						rphy0: ethernet-phy@0 {
++							reg = <0>;
++						};
++
++						rphy1: ethernet-phy@1 {
++							reg = <1>;
++						};
++
++						rphy2: ethernet-phy@2 {
++							reg = <2>;
++						};
++
++						rphy3: ethernet-phy@3 {
++							reg = <3>;
++						};
++
++						rphy4: ethernet-phy@4 {
++							reg = <4>;
++						};
++					};
++				};
++			};
++		};
++	};
++};
+diff --git a/drivers/net/dsa/realtek/c80_rtl8367s.h b/drivers/net/dsa/realtek/c80_rtl8367s.h
+index a88a18544..456d37c35 100644
+--- a/drivers/net/dsa/realtek/c80_rtl8367s.h
++++ b/drivers/net/dsa/realtek/c80_rtl8367s.h
+@@ -57,7 +57,8 @@ static int c80_rtl_guard(struct c80_rtl_io *io, unsigned int *id,
+ 	ret = c80_rtl_protected_read(io, 0x13c0, 0x13c1, &option, 0);
+ 	if (ret)
+ 		return ret;
+-	if (option != 1)
++	/* the C80 reads 1; 0 is the other tuning variant of the vendor code */
++	if (option > 1)
+ 		return -EINVAL;
+ 	ret = io->read(io->ctx, 0x1305, &mode);
+ 	if (!ret)
+diff --git a/drivers/net/dsa/realtek/rtl8365mb_main.c b/drivers/net/dsa/realtek/rtl8365mb_main.c
+index 789609501..f5bed5dcc 100644
+--- a/drivers/net/dsa/realtek/rtl8365mb_main.c
++++ b/drivers/net/dsa/realtek/rtl8365mb_main.c
+@@ -862,6 +862,7 @@ struct rtl8365mb {
+ 	struct rtl8365mb_port ports[RTL8365MB_MAX_NUM_PORTS];
+ 	struct phylink_pcs pcs;
+ 	bool sds_supported;
++	bool sds_untuned;
+ };
+ 
+ /* Archer C80/A8 "inherited HSGMII" mode: U-Boot already brought up the SerDes
+@@ -1297,10 +1298,17 @@ static int rtl8365mb_sds_probe_option(struct realtek_priv *priv)
+ 	if (ret)
+ 		return ret;
+ 
++	dev_info(priv->dev, "SerDes tuning variant (chip option) %u\n", option);
+ 	if (option == 0) {
+-		dev_warn(priv->dev,
+-			 "unsupported SerDes tuning variant (chip option 0), disabling SerDes interface modes\n");
+-		return 0;
++		if (!IS_ENABLED(CONFIG_MACH_MT7626)) {
++			dev_warn(priv->dev,
++				 "unsupported SerDes tuning variant (chip option 0), disabling SerDes interface modes\n");
++			return 0;
++		}
++		/* The Archer A8's U-Boot leaves the SerDes tuning at its reset
++		 * values in this case and does everything else the same.
++		 */
++		mb->sds_untuned = true;
+ 	}
+ 
+ 	mb->sds_supported = true;
+@@ -1399,7 +1407,7 @@ static int rtl8365mb_pcs_config(struct phylink_pcs *pcs, unsigned int neg_mode,
+ 		return ret;
+ 
+ 	/* Tune the SerDes with vendor-prescribed parameters */
+-	for (i = 0; i < sds_jam_size; i++) {
++	for (i = 0; i < sds_jam_size && !mb->sds_untuned; i++) {
+ 		ret = rtl8365mb_sds_write(priv, sds_jam[i].reg,
+ 					  sds_jam[i].val);
+ 		if (ret)
+@@ -3047,6 +3055,43 @@ static int rtl8365mb_reset_chip(struct realtek_priv *priv)
+ 					20000, 1e6);
+ }
+ 
++#ifdef CONFIG_A8_BRINGUP
++/* Read-only state dump, for a router without a console */
++static ssize_t a8_regs_show(struct device *dev, struct device_attribute *attr,
++			    char *buf)
++{
++	static const u16 sw[] = {
++		0x1202, 0x1305, 0x1311, 0x1d11, 0x1d41, 0x1d95, 0x130c, 0x130f,
++		0x1322, 0x1336, 0x13f0, 0x1352, 0x1353, 0x1354, 0x1355, 0x1356,
++		0x1357, 0x1358, 0x1359, 0x121a, 0x1219, 0x08a2, 0x08a3, 0x08a4,
++		0x08a5, 0x08a6, 0x08a8, 0x0a00, 0x0a01, 0x0398, 0x0399, 0x03f7,
++	};
++	static const u16 sds[] = { 0x0000, 0x0001, 0x0002, 0x0003, 0x002e, 0x0423,
++				   0x0424, 0x0500, 0x0501, 0x0502, 0x0503, 0x0504 };
++	static const u16 phy[] = { 0xa400, 0xa402, 0xa40a, 0xa414, 0xa428, 0xa434, 0xa5d0 };
++	struct realtek_priv *priv = dev_get_drvdata(dev);
++	int i, p, n = 0;
++	u32 val;
++	u16 v;
++
++	for (i = 0; i < ARRAY_SIZE(sw); i++)
++		if (!regmap_read(priv->map, sw[i], &val))
++			n += sysfs_emit_at(buf, n, "switch %04x: %04x\n", sw[i], val);
++	for (i = 0; i < ARRAY_SIZE(sds); i++)
++		if (!rtl8365mb_sds_read(priv, sds[i], &v))
++			n += sysfs_emit_at(buf, n, "serdes %04x: %04x\n", sds[i], v);
++	for (p = 0; p < 5; p++) {
++		n += sysfs_emit_at(buf, n, "phy %d:", p);
++		for (i = 0; i < ARRAY_SIZE(phy); i++)
++			if (!rtl8365mb_phy_ocp_read(priv, p, phy[i], &val))
++				n += sysfs_emit_at(buf, n, " %04x=%04x", phy[i], val);
++		n += sysfs_emit_at(buf, n, "\n");
++	}
++	return n;
++}
++static DEVICE_ATTR_ADMIN_RO(a8_regs);
++#endif
++
+ static int rtl8365mb_setup(struct dsa_switch *ds)
+ {
+ 	struct realtek_priv *priv = ds->priv;
+@@ -3250,6 +3295,10 @@ static int rtl8365mb_setup(struct dsa_switch *ds)
+ 	/* Start statistics counter polling */
+ 	rtl8365mb_stats_setup(priv);
+ 
++#ifdef CONFIG_A8_BRINGUP
++	if (device_create_file(priv->dev, &dev_attr_a8_regs))
++		dev_warn(priv->dev, "no a8_regs\n");
++#endif
+ 	return 0;
+ 
+ out_teardown_irq:
+@@ -3263,6 +3312,9 @@ static void rtl8365mb_teardown(struct dsa_switch *ds)
+ {
+ 	struct realtek_priv *priv = ds->priv;
+ 
++#ifdef CONFIG_A8_BRINGUP
++	device_remove_file(priv->dev, &dev_attr_a8_regs);
++#endif
+ 	rtl8365mb_stats_teardown(priv);
+ 	rtl8365mb_irq_teardown(priv);
+ }
+diff --git a/drivers/net/ethernet/mediatek/mtk_eth_soc.c b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+index e0af5ee71..2edf6f551 100644
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -5360,7 +5360,10 @@ static const struct mtk_soc_data mt7626_data = {
+ 	.ana_rgc3 = 0x128,
+ 	.any_irq = true,
+ 	.caps = MT7629_CAPS,
+-	.hw_features = MTK_HW_FEATURES,
++	/* The frame engine cannot parse the Realtek tag in front of the
++	 * EtherType, so checksums and segmentation must be done before it.
++	 */
++	.hw_features = 0,
+ 	.required_clks = MT7629_CLKS_BITMAP,
+ 	.required_pctl = false,
+ 	.has_accounting = true,
+diff --git a/drivers/soc/mediatek/Kconfig b/drivers/soc/mediatek/Kconfig
+index 8567547c1..f8d2bc701 100644
+--- a/drivers/soc/mediatek/Kconfig
++++ b/drivers/soc/mediatek/Kconfig
+@@ -85,6 +85,14 @@ config C80_MCU_TRANSPORT_TEST
+ 	  Explicit sysfs MCU transport test with coherent DMA and reserved EMI.
+ 	  Single WPA2-PSK/CCMP AP via cfg80211; no flash programming support.
+ 
++config A8_BRINGUP
++	bool "TP-Link Archer A8 first-start helper"
++	depends on MACH_MT7626 && OF && COMMON_CLK && GPIOLIB
++	select FW_LOADER
++	help
++	  Register dumps in sysfs and a replay of the U-Boot Ethernet start-up,
++	  for the backup image of a router without a serial console.
++
+ config C80_NET_SELFTEST
+ 	bool "C80 network software peer (QEMU ONLY)"
+ 	depends on ARCH_VIRT && C80_MCU_TRANSPORT_TEST
+diff --git a/drivers/soc/mediatek/Makefile b/drivers/soc/mediatek/Makefile
+index 492ab2f3a..dc73dd7c2 100644
+--- a/drivers/soc/mediatek/Makefile
++++ b/drivers/soc/mediatek/Makefile
+@@ -9,4 +9,5 @@ obj-$(CONFIG_MTK_MMSYS) += mtk-mutex.o
+ obj-$(CONFIG_MTK_SVS) += mtk-svs.o
+ obj-$(CONFIG_MTK_SOCINFO) += mtk-socinfo.o
+ obj-$(CONFIG_C80_MCU_TRANSPORT_TEST) += c80_mcu_transport.o
++obj-$(CONFIG_A8_BRINGUP) += a8_bringup.o
+ obj-$(CONFIG_C80_NET_SELFTEST) += c80_net_selftest.o
+diff --git a/drivers/soc/mediatek/a8_bringup.c b/drivers/soc/mediatek/a8_bringup.c
+new file mode 100644
+index 000000000..6a8e0a9a8
+--- /dev/null
++++ b/drivers/soc/mediatek/a8_bringup.c
+@@ -0,0 +1,340 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * TP-Link Archer A8 (MT7626): first-start helper for a router without a console.
++ *
++ *  - holds the clocks of Ethernet and of the memory mapped flash window, so that
++ *    unbinding a driver cannot stop them (or a PLL they share);
++ *  - "regs" (read only): clock, reset, power, pin, SGMII and MAC registers;
++ *  - "replay" (write 1): start Ethernet once more with the register sequence of
++ *    the A8's own U-Boot, then create the child devices, whose drivers take over
++ *    that state. The sequence is a table in /lib/firmware, see
++ *    src/kernel/regmodel/gen-replay.py. The mtk_eth_soc driver must be unbound.
++ *
++ * Nothing here can reach the flash controller (0x11014000): it is not mapped.
++ */
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/firmware.h>
++#include <linux/gpio/consumer.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
++
++#define FE		0x1b100000
++#define SGMII		0x1b128000
++#define ETHSYS		0x1b000000
++#define FE_MDIO		0x10004
++#define SWITCH_ADDR	29
++
++struct a8 {
++	struct device *dev;
++	struct clk_bulk_data *clks;
++	void __iomem *fe, *sgmii, *ethsys;
++	bool replayed;
++};
++
++struct a8_op {
++	u8 op, unit;
++	__le16 addr, val, mask;
++} __packed;
++
++static int a8_mdio(struct a8 *a, bool write, u32 reg, u32 val)
++{
++	u32 v;
++	int ret;
++
++	ret = readl_poll_timeout(a->fe + FE_MDIO, v, !(v & BIT(31)), 5, 10000);
++	if (ret)
++		return ret;
++	writel(BIT(31) | reg << 25 | SWITCH_ADDR << 20 | (write ? 1 : 2) << 18 |
++	       BIT(16) | (write ? val : 0), a->fe + FE_MDIO);
++	ret = readl_poll_timeout(a->fe + FE_MDIO, v, !(v & BIT(31)), 5, 10000);
++	return ret ? ret : write ? 0 : v & 0xffff;
++}
++
++static int a8_sw_read(struct a8 *a, u16 reg)
++{
++	int ret = a8_mdio(a, true, 31, 0x000e);
++
++	if (!ret)
++		ret = a8_mdio(a, true, 23, reg);
++	if (!ret)
++		ret = a8_mdio(a, true, 21, 1);
++	return ret ? ret : a8_mdio(a, false, 25, 0);
++}
++
++static int a8_sw_write(struct a8 *a, u16 reg, u16 val)
++{
++	int ret = a8_mdio(a, true, 31, 0x000e);
++
++	if (!ret)
++		ret = a8_mdio(a, true, 23, reg);
++	if (!ret)
++		ret = a8_mdio(a, true, 24, val);
++	return ret ? ret : a8_mdio(a, true, 21, 3);
++}
++
++static int a8_sw_update(struct a8 *a, u16 reg, u16 val, u16 mask)
++{
++	int old = 0;
++
++	if (mask != 0xffff) {
++		old = a8_sw_read(a, reg);
++		if (old < 0)
++			return old;
++	}
++	return a8_sw_write(a, reg, (old & ~mask) | val);
++}
++
++static int a8_sw_idle(struct a8 *a, u16 reg, u16 busy)
++{
++	int i, v = 0;
++
++	for (i = 0; i < 100; i++) {
++		v = a8_sw_read(a, reg);
++		if (v < 0 || !(v & busy))
++			return v < 0 ? v : 0;
++	}
++	return -ETIMEDOUT;
++}
++
++static int a8_sds(struct a8 *a, u8 page, u16 reg, u16 val, u16 mask)
++{
++	u16 adr = page << 8 | reg;
++	int ret, old = 0;
++
++	if (mask != 0xffff) {
++		ret = a8_sw_write(a, 0x6601, adr);
++		if (!ret)
++			ret = a8_sw_write(a, 0x6600, 0x80);
++		if (!ret)
++			ret = a8_sw_idle(a, 0x6600, BIT(8));
++		if (ret)
++			return ret;
++		old = a8_sw_read(a, 0x6602);
++		if (old < 0)
++			return old;
++	}
++	ret = a8_sw_write(a, 0x6602, (old & ~mask) | val);
++	if (!ret)
++		ret = a8_sw_write(a, 0x6601, adr);
++	return ret ? ret : a8_sw_write(a, 0x6600, 0xc0);
++}
++
++static int a8_phy_cmd(struct a8 *a, u8 phy, u16 ocp, u16 cmd)
++{
++	int ret = a8_sw_idle(a, 0x1f01, 0xffff);
++
++	if (!ret)
++		ret = a8_sw_update(a, 0x1d15, (ocp & 0xfc00) >> 4, 0x0fc0);
++	if (!ret)
++		ret = a8_sw_write(a, 0x1f02, 0x2000 | phy << 5 | (ocp >> 1 & 0x1f) |
++				  (ocp >> 6 & 0xf) << 8);
++	if (!ret)
++		ret = a8_sw_write(a, 0x1f00, cmd);
++	return ret ? ret : a8_sw_idle(a, 0x1f01, 0xffff);
++}
++
++static int a8_phy(struct a8 *a, u8 phy, u16 ocp, u16 val, u16 mask)
++{
++	int ret, old = 0;
++
++	if (mask != 0xffff) {
++		ret = a8_phy_cmd(a, phy, ocp, 1);
++		if (ret)
++			return ret;
++		old = a8_sw_read(a, 0x1f04);
++		if (old < 0)
++			return old;
++	}
++	ret = a8_sw_write(a, 0x1f03, (old & ~mask) | val);
++	return ret ? ret : a8_phy_cmd(a, phy, ocp, 3);
++}
++
++static int a8_table(struct a8 *a, const struct firmware *fw)
++{
++	const struct a8_op *o = (const void *)fw->data;
++	int i, n = fw->size / sizeof(*o), ret = 0;
++
++	for (i = 0; i < n && !ret; i++, o++) {
++		u16 reg = le16_to_cpu(o->addr), val = le16_to_cpu(o->val);
++		u16 mask = le16_to_cpu(o->mask);
++
++		switch (o->op) {
++		case 0:
++			ret = a8_sw_update(a, reg, val, mask);
++			break;
++		case 1:
++			ret = a8_sds(a, o->unit, reg, val, mask);
++			break;
++		case 2:
++			ret = a8_phy(a, o->unit, reg, val, mask);
++			break;
++		case 3:
++			fsleep(val | mask << 16);
++			break;
++		default:
++			ret = -EINVAL;
++		}
++	}
++	dev_info(a->dev, "replay: %d of %d operations, result %d\n", i, n, ret);
++	return ret;
++}
++
++static int a8_replay(struct a8 *a)
++{
++	const struct firmware *fw;
++	struct gpio_desc *reset;
++	int id, ver, option, ret;
++
++	/* a clean frame engine, as U-Boot finds it */
++	writel(0x80800040, a->ethsys + 0x34);
++	usleep_range(1000, 1100);
++	writel(0, a->ethsys + 0x34);
++	msleep(20);
++	writel(1, a->sgmii + 0x34);
++	usleep_range(100, 200);
++	writel(0, a->sgmii + 0x34);
++
++	/* rt2880_eth_setup() of TP-Link's U-Boot, in its order */
++	writel(0x02000000 >> 16, a->fe + 0x50c);	/* 02:00:00:a8:00:01 */
++	writel(0x00a80001, a->fe + 0x508);
++	writel(0, a->fe + 0x500);
++
++	reset = gpiod_get(a->dev, "reset", GPIOD_OUT_HIGH);	/* active low */
++	if (IS_ERR(reset))
++		return dev_err_probe(a->dev, PTR_ERR(reset), "switch reset GPIO\n");
++	msleep(50);
++	gpiod_set_value_cansleep(reset, 0);
++	msleep(1000);
++	gpiod_put(reset);
++
++	writel(0x200, a->ethsys + 0x14);
++	writel(0x2105e30b, a->fe + 0x10100);
++	writel(4, a->sgmii + 0x128);
++	writel(0x140, a->sgmii);
++	writel(0x31120019, a->sgmii + 0x20);
++	writel(0, a->sgmii + 0xe8);
++
++	a8_sw_write(a, 0x13c2, 0x0249);
++	id = a8_sw_read(a, 0x1300);
++	ver = a8_sw_read(a, 0x1301);
++	a8_sw_write(a, 0x13c2, 0);
++	a8_sw_write(a, 0x13c0, 0x0249);
++	option = a8_sw_read(a, 0x13c1);
++	a8_sw_write(a, 0x13c0, 0);
++	dev_info(a->dev, "replay: switch id %04x version %04x option %04x\n",
++		 id, ver, option);
++	if (id != 0x6367 || option < 0)
++		return -ENODEV;
++
++	ret = request_firmware(&fw, option ? "a8-replay-1.bin" : "a8-replay-0.bin",
++			       a->dev);
++	if (ret)
++		return ret;
++	ret = a8_table(a, fw);
++	release_firmware(fw);
++	/* the idle DMA setting that U-Boot leaves behind, read on a C80 */
++	writel(0x1410, a->fe + 0xa04);
++	return ret;
++}
++
++static ssize_t replay_store(struct device *dev, struct device_attribute *attr,
++			    const char *buf, size_t len)
++{
++	struct a8 *a = dev_get_drvdata(dev);
++	int ret;
++
++	if (a->replayed)
++		return -EBUSY;
++	a->replayed = true;
++	ret = a8_replay(a);
++	if (ret)
++		dev_err(dev, "replay failed: %d\n", ret);
++	else
++		ret = of_platform_populate(dev->of_node, NULL, NULL, dev);
++	return ret ? ret : len;
++}
++static DEVICE_ATTR_WO(replay);
++
++/* first address, number of 32 bit words. None of these has a read side effect
++ * according to the drivers; counters that clear on read are left out.
++ */
++static const struct { u32 pa; u16 n; } a8_dump[] = {
++	{ 0x10000040, 4 }, { 0x10000220, 3 }, { 0x10002008, 6 },
++	{ 0x100062e0, 1 }, { 0x1000660c, 2 }, { 0x10209200, 12 },
++	{ 0x10209300, 28 }, { 0x10210000, 1 }, { 0x10210040, 24 },
++	{ 0x10212000, 1 }, { 0x1021200c, 1 }, { 0x10217000, 1 },
++	{ 0x10217010, 1 }, { 0x10217100, 1 }, { 0x10217110, 1 },
++	{ 0x10217200, 1 }, { 0x10217210, 1 }, { 0x10217300, 29 },
++	{ 0x1b000000, 16 }, { 0x1b100000, 4 }, { 0x1b100020, 4 },
++	{ 0x1b100500, 4 }, { 0x1b100900, 4 }, { 0x1b100a00, 11 },
++	{ 0x1b100a50, 2 }, { 0x1b101a00, 10 }, { 0x1b110000, 1 },
++	{ 0x1b110100, 1 }, { 0x1b110108, 1 }, { 0x1b110200, 1 },
++	{ 0x1b128000, 14 }, { 0x1b1280e0, 4 }, { 0x1b128120, 4 },
++};
++
++static ssize_t regs_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	void __iomem *p;
++	int i, k, n = 0;
++
++	for (i = 0; i < ARRAY_SIZE(a8_dump); i++) {
++		p = ioremap(a8_dump[i].pa, a8_dump[i].n * 4);
++		if (!p)
++			return -ENOMEM;
++		for (k = 0; k < a8_dump[i].n; k++) {
++			if (k % 8 == 0)
++				n += sysfs_emit_at(buf, n, "%s%08x:", n ? "\n" : "",
++						   a8_dump[i].pa + 4 * k);
++			n += sysfs_emit_at(buf, n, " %08x", readl(p + 4 * k));
++		}
++		iounmap(p);
++	}
++	return n + sysfs_emit_at(buf, n, "\n");
++}
++static DEVICE_ATTR_ADMIN_RO(regs);
++
++static struct attribute *a8_attrs[] = {
++	&dev_attr_regs.attr, &dev_attr_replay.attr, NULL
++};
++ATTRIBUTE_GROUPS(a8);
++
++static int a8_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct a8 *a = devm_kzalloc(dev, sizeof(*a), GFP_KERNEL);
++	int n, ret;
++
++	if (!a)
++		return -ENOMEM;
++	a->dev = dev;
++	n = devm_clk_bulk_get_all(dev, &a->clks);
++	if (n < 0)
++		return dev_err_probe(dev, n, "clocks\n");
++	a->fe = devm_ioremap(dev, FE, 0x20000);
++	a->sgmii = devm_ioremap(dev, SGMII, 0x200);
++	a->ethsys = devm_ioremap(dev, ETHSYS, 0x100);
++	if (!a->fe || !a->sgmii || !a->ethsys)
++		return -ENOMEM;
++	platform_set_drvdata(pdev, a);
++	/* never released: that is the point */
++	ret = clk_bulk_prepare_enable(n, a->clks);
++	if (!ret)
++		dev_info(dev, "holding %d clocks\n", n);
++	return ret;
++}
++
++static const struct of_device_id a8_match[] = {
++	{ .compatible = "tplink,archer-a8-bringup" }, { }
++};
++static struct platform_driver a8_driver = {
++	.probe = a8_probe,
++	.driver = { .name = "a8-bringup", .of_match_table = a8_match,
++		    .dev_groups = a8_groups, .suppress_bind_attrs = true },
++};
++builtin_platform_driver(a8_driver);
++MODULE_DESCRIPTION("Archer A8 first-start helper");
++MODULE_LICENSE("GPL");
+-- 
+2.43.0
+

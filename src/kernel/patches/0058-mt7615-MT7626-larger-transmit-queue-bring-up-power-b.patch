@@ -1,0 +1,154 @@
+From 73a3c504c4b471c4d1a88e6614246ebe3b607cf3 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sat, 26 Dec 2026 22:18:24 +0000
+Subject: [PATCH 58/58] mt7615: MT7626: larger transmit queue, bring-up: power
+ below the calibrated value
+
+The channel power table has no effect on the air on this chip; the power drop command has.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wireless/mediatek/mt76/mt7615/debugfs.c   | 43 +++++++++++++++++++
+ .../net/wireless/mediatek/mt76/mt7615/mcu.c   | 36 ++++++++++++++++
+ .../wireless/mediatek/mt76/mt7615/mt7615.h    |  3 +-
+ 3 files changed, 81 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/debugfs.c b/drivers/net/wireless/mediatek/mt76/mt7615/debugfs.c
+index 39d7a72a3..e9238f12a 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/debugfs.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/debugfs.c
+@@ -546,6 +546,46 @@ mt7663s_sched_quota_read(struct seq_file *s, void *data)
+ 	return 0;
+ }
+ 
++#ifdef CONFIG_A8_BRINGUP
++/* "drop BAND DB": transmit power of one radio below the calibrated value;
++ * "amsdu 0" or "amsdu 1": 5 GHz packets merged into larger frames or not
++ */
++static ssize_t a8_tune_write(struct file *file, const char __user *ubuf,
++			     size_t len, loff_t *pos)
++{
++	struct mt7615_dev *dev = file->private_data;
++	struct mt76_phy *phy = dev->mt76.phys[MT_BAND1];
++	int band, val, ret;
++	char b[32] = {};
++
++	if (len >= sizeof(b) || copy_from_user(b, ubuf, len))
++		return -EINVAL;
++	if (sscanf(b, "amsdu %d", &val) == 1) {
++		if (!phy)
++			return -ENODEV;
++		if (val)
++			ieee80211_hw_set(phy->hw, TX_AMSDU);
++		else
++			__clear_bit(IEEE80211_HW_TX_AMSDU, phy->hw->flags);
++		return len;
++	}
++	if (sscanf(b, "drop %d %d", &band, &val) != 2 || val < 0)
++		return -EINVAL;
++	if (!band)
++		phy = &dev->mt76.phy;
++	if (!phy)
++		return -ENODEV;
++	mt7615_mutex_acquire(dev);
++	ret = mt7626_mcu_set_power_drop(phy->priv, min(val, 12));
++	mt7615_mutex_release(dev);
++	return ret ? ret : len;
++}
++
++static const struct file_operations a8_tune_fops = {
++	.open = simple_open, .write = a8_tune_write,
++};
++#endif
++
+ int mt7615_init_debugfs(struct mt7615_dev *dev)
+ {
+ 	struct dentry *dir;
+@@ -590,6 +630,9 @@ int mt7615_init_debugfs(struct mt7615_dev *dev)
+ 				    &fops_radar_pattern);
+ 	}
+ 
++#ifdef CONFIG_A8_BRINGUP
++	debugfs_create_file("a8_tune", 0200, dir, dev, &a8_tune_fops);
++#endif
+ 	debugfs_create_file("reset_test", 0200, dir, dev,
+ 			    &fops_reset_test);
+ 	debugfs_create_file("ext_mac_addr", 0600, dir, dev, &fops_ext_mac_addr);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c b/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c
+index 95f7a83e0..a9540b22a 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c
+@@ -495,6 +495,10 @@ mt7615_mcu_rx_ext_event(struct mt7615_dev *dev, struct sk_buff *skb)
+ 		mt7615_mcu_rx_log_message(dev, skb);
+ 		break;
+ 	default:
++		if (IS_ENABLED(CONFIG_A8_BRINGUP))
++			dev_info_ratelimited(dev->mt76.dev, "firmware event %02x: %*ph\n",
++					     rxd->ext_eid, min_t(int, skb->len - sizeof(*rxd), 16),
++					     skb->data + sizeof(*rxd));
+ 		break;
+ 	}
+ }
+@@ -2350,6 +2354,38 @@ int mt7615_mcu_set_test_param(struct mt7615_dev *dev, u8 param, bool test_mode,
+ 				 &req, sizeof(req), false);
+ }
+ 
++#ifdef CONFIG_A8_BRINGUP
++/* Transmit power below the calibrated value. The power table that goes with a
++ * channel does not change the power on the air on MT7626 (measured: a table 30 dB
++ * lower made no difference); this does. The vendor code uses 0, 1, 3, 6, 9 and
++ * 12 dB, after switching the function on.
++ */
++int mt7626_mcu_set_power_drop(struct mt7615_phy *phy, u8 db)
++{
++	struct mt7615_dev *dev = phy->dev;
++	struct {
++		u8 format_id;
++		u8 value;
++		u8 band_idx;
++		u8 rsv;
++	} req = {
++		.format_id = 1,		/* percentage control on */
++		.value = 1,
++		.band_idx = phy != &dev->phy,
++	};
++	int ret;
++
++	ret = mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(TX_POWER_FEATURE_CTRL),
++				&req, sizeof(req), false);
++	if (ret)
++		return ret;
++	req.format_id = 2;		/* drop in dB */
++	req.value = min_t(u8, db, 12);
++	return mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(TX_POWER_FEATURE_CTRL),
++				 &req, sizeof(req), false);
++}
++#endif
++
+ int mt7615_mcu_set_sku_en(struct mt7615_phy *phy, bool enable)
+ {
+ 	struct mt7615_dev *dev = phy->dev;
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h b/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h
+index bb0a27c7d..2d3b31e17 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h
+@@ -42,7 +42,7 @@
+ #define MT7626_RX_RING_SIZE		256
+ #define MT7626_RX_MCU_RING_SIZE		128
+ #define MT7626_TOKEN_SIZE		512
+-#define MT7626_TXQ_MEMORY_LIMIT		SZ_1M	/* per radio */
++#define MT7626_TXQ_MEMORY_LIMIT		SZ_2M	/* per radio */
+ #define MT7626_MCU_SILENT_MAX		3	/* then no more commands */
+ 
+ /* start-up steps of either band, for finding out how far a new unit gets */
+@@ -564,6 +564,7 @@ int mt7615_mcu_set_test_param(struct mt7615_dev *dev, u8 param, bool test_mode,
+ int mt7615_mcu_set_sku_en(struct mt7615_phy *phy, bool enable);
+ int mt7615_mcu_apply_rx_dcoc(struct mt7615_phy *phy);
+ int mt7615_mcu_apply_tx_dpd(struct mt7615_phy *phy);
++int mt7626_mcu_set_power_drop(struct mt7615_phy *phy, u8 db);
+ int mt7615_dfs_init_radar_detector(struct mt7615_phy *phy);
+ int mt7615_mcu_set_protection(struct mt7615_phy *phy, struct ieee80211_vif *vif,
+ 			      u8 ht_mode, bool use_cts_prot);
+-- 
+2.43.0
+

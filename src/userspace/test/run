@@ -1,0 +1,4 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# test/run NAME: run test/NAME.py in its own container, output to build/userspace/lab/NAME.log
+cd "$(dirname "$0")/.."; ./dk python3 -u test/$1.py "${@:2}" > ../../build/userspace/lab/$1.log 2>&1; l=$(tail -1 ../../build/userspace/lab/$1.log | cut -c1-1500); case $l in *" passed; failed: "*) echo "$l";; *) echo "DID NOT FINISH, see lab/$1.log: $l"; exit 1;; esac

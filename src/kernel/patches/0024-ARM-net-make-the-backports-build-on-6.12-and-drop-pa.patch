@@ -1,0 +1,112 @@
+From 2600db5269e541e162f27e41f0a69de3d83d0b41 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 18:07:14 +0000
+Subject: [PATCH] ARM, net: make the backports build on 6.12 and drop parts
+ MT7626 has no use for
+
+field_get() and the pcs_inband_caps callback are newer than 6.12. WED and
+the ARM unwind tables become optional.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm/Kconfig.debug                   |  7 +++++++
+ drivers/net/dsa/realtek/rtl8365mb_main.c | 12 +-----------
+ drivers/net/dsa/realtek/rtl8365mb_vlan.c |  8 ++++++++
+ drivers/net/ethernet/mediatek/Kconfig    |  7 ++++++-
+ 4 files changed, 22 insertions(+), 12 deletions(-)
+
+diff --git a/arch/arm/Kconfig.debug b/arch/arm/Kconfig.debug
+index 7f47b4f33..c8e7fddc5 100644
+--- a/arch/arm/Kconfig.debug
++++ b/arch/arm/Kconfig.debug
+@@ -74,6 +74,13 @@ config UNWINDER_ARM
+ 	  the performance is not affected. Currently, this feature
+ 	  only works with EABI compilers.
+ 
++config UNWINDER_NONE
++	bool "No unwinder"
++	depends on EXPERT && AEABI
++	help
++	  Leave out the unwind tables (about 140 KiB of RAM and 50 KiB of the
++	  compressed image). An oops then shows registers but no call trace.
++
+ endchoice
+ 
+ config ARM_UNWIND
+diff --git a/drivers/net/dsa/realtek/rtl8365mb_main.c b/drivers/net/dsa/realtek/rtl8365mb_main.c
+index 5155689ac..da2509788 100644
+--- a/drivers/net/dsa/realtek/rtl8365mb_main.c
++++ b/drivers/net/dsa/realtek/rtl8365mb_main.c
+@@ -1461,16 +1461,6 @@ static bool rtl8365mb_interface_is_serdes(phy_interface_t interface)
+ 	       interface == PHY_INTERFACE_MODE_2500BASEX;
+ }
+ 
+-static unsigned int rtl8365mb_pcs_inband_caps(struct phylink_pcs *pcs,
+-					      phy_interface_t interface)
+-{
+-	/* In-band autonegotiation is not implemented; the link is always
+-	 * forced. Report that to phylink so that it never selects an
+-	 * in-band-enabled negotiation mode for this PCS.
+-	 */
+-	return LINK_INBAND_DISABLE;
+-}
+-
+ static void rtl8365mb_pcs_get_state(struct phylink_pcs *pcs,
+ 				    struct phylink_link_state *state)
+ {
+@@ -1574,7 +1564,6 @@ static void rtl8365mb_pcs_link_up(struct phylink_pcs *pcs,
+ }
+ 
+ static const struct phylink_pcs_ops rtl8365mb_pcs_ops = {
+-	.pcs_inband_caps = rtl8365mb_pcs_inband_caps,
+ 	.pcs_config = rtl8365mb_pcs_config,
+ 	.pcs_get_state = rtl8365mb_pcs_get_state,
+ 	.pcs_link_up = rtl8365mb_pcs_link_up,
+@@ -3067,6 +3056,7 @@ static int rtl8365mb_setup(struct dsa_switch *ds)
+ 	cpu = &mb->cpu;
+ 
+ 	mb->pcs.ops = &rtl8365mb_pcs_ops;
++	mb->pcs.neg_mode = true;
+ 
+ 	/* The SerDes has no link interrupt wired up, so phylink must poll the
+ 	 * PCS for link changes when it tracks the link through pcs_get_state()
+diff --git a/drivers/net/dsa/realtek/rtl8365mb_vlan.c b/drivers/net/dsa/realtek/rtl8365mb_vlan.c
+index 64dd8d90a..e83cffd44 100644
+--- a/drivers/net/dsa/realtek/rtl8365mb_vlan.c
++++ b/drivers/net/dsa/realtek/rtl8365mb_vlan.c
+@@ -52,6 +52,14 @@
+ #include <linux/lockdep.h>
+ #include <linux/regmap.h>
+ 
++/* from linux/bitfield.h of v6.19: FIELD_GET() for a mask that is not constant */
++#ifndef field_get
++#define field_get(_mask, _reg)	(((_reg) & (_mask)) >> __ffs(_mask))
++#endif
++#ifndef field_prep
++#define field_prep(_mask, _val)	(((_val) << __ffs(_mask)) & (_mask))
++#endif
++
+ /* CVLAN (i.e. VLAN4k) table entry layout, u16[3] */
+ #define RTL8365MB_CVLAN_ENTRY_SIZE			3 /* 48-bits */
+ #define RTL8365MB_CVLAN_ENTRY_D0_MBR_MASK		GENMASK(7, 0)
+diff --git a/drivers/net/ethernet/mediatek/Kconfig b/drivers/net/ethernet/mediatek/Kconfig
+index 5a06c9aea..0fd0518bc 100644
+--- a/drivers/net/ethernet/mediatek/Kconfig
++++ b/drivers/net/ethernet/mediatek/Kconfig
+@@ -9,7 +9,12 @@ if NET_VENDOR_MEDIATEK
+ 
+ config NET_MEDIATEK_SOC_WED
+ 	depends on ARCH_MEDIATEK || COMPILE_TEST
+-	def_bool NET_MEDIATEK_SOC != n
++	bool "Wireless Ethernet Dispatch" if MACH_MT7626
++	depends on NET_MEDIATEK_SOC != n
++	default !MACH_MT7626
++	help
++	  Lets Wi-Fi traffic use the hardware packet engine of MT7622, MT7986 and
++	  newer. The MT7626 has no such block.
+ 
+ config NET_MEDIATEK_SOC
+ 	tristate "MediaTek SoC Gigabit Ethernet support"
+-- 
+2.43.0
+

@@ -1,0 +1,113 @@
+From 8bef41ed98674b2b2e87f5a9c1054fcc35a74f4d Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 17:58:29 +0000
+Subject: [PATCH] spi: mtk-nor: refuse writes to protected flash ranges
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/spi/spi-mtk-nor.c | 70 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 70 insertions(+)
+
+diff --git a/drivers/spi/spi-mtk-nor.c b/drivers/spi/spi-mtk-nor.c
+index d4a2760c7..e247bb6c4 100644
+--- a/drivers/spi/spi-mtk-nor.c
++++ b/drivers/spi/spi-mtk-nor.c
+@@ -126,6 +126,9 @@ struct mtk_nor {
+ 	bool high_dma;
+ 	struct completion op_done;
+ 	const struct mtk_nor_caps *caps;
++	/* <offset size> pairs that must never be programmed or erased */
++	u32 protect[8];
++	int num_protect;
+ };
+ 
+ static inline void mtk_nor_rmw(struct mtk_nor *sp, u32 reg, u32 set, u32 clr)
+@@ -596,11 +599,63 @@ static int mtk_nor_spi_mem_prg(struct mtk_nor *sp, const struct spi_mem_op *op)
+ 	return 0;
+ }
+ 
++/*
++ * Last line of defence for boot loader and calibration data: refuse program and
++ * erase commands that touch a range listed in "tplink,protected-ranges", no
++ * matter which layer asks. A whole-chip erase is refused if any range is listed.
++ */
++static bool mtk_nor_op_denied(struct mtk_nor *sp, const struct spi_mem_op *op)
++{
++	u64 start, end;
++	int i;
++
++	if (!sp->num_protect)
++		return false;
++
++	if (!op->addr.nbytes) {
++		/* chip erase, die erase, legacy bulk erase */
++		return op->cmd.opcode == 0xc7 || op->cmd.opcode == 0x60 ||
++		       op->cmd.opcode == 0xc4 || op->cmd.opcode == 0x62;
++	}
++
++	if (op->data.nbytes && op->data.dir == SPI_MEM_DATA_IN)
++		return false;
++
++	start = op->addr.val;
++	if (op->data.nbytes) {
++		/* a page program can wrap inside its page: guard the page */
++		end = ALIGN(start + op->data.nbytes, SZ_256);
++		start = ALIGN_DOWN(start, SZ_256);
++	} else {
++		u32 size = SZ_64K;
++
++		if (op->cmd.opcode == 0x20 || op->cmd.opcode == 0x21)
++			size = SZ_4K;
++		else if (op->cmd.opcode == 0x52 || op->cmd.opcode == 0x5c)
++			size = SZ_32K;
++		start = ALIGN_DOWN(start, size);
++		end = start + size;
++	}
++
++	for (i = 0; i < sp->num_protect; i += 2)
++		if (start < (u64)sp->protect[i] + sp->protect[i + 1] &&
++		    end > sp->protect[i])
++			return true;
++
++	return false;
++}
++
+ static int mtk_nor_exec_op(struct spi_mem *mem, const struct spi_mem_op *op)
+ {
+ 	struct mtk_nor *sp = spi_controller_get_devdata(mem->spi->controller);
+ 	int ret;
+ 
++	if (mtk_nor_op_denied(sp, op)) {
++		dev_err_ratelimited(sp->dev, "refused op %02x at %llx: protected flash\n",
++				    op->cmd.opcode, op->addr.val);
++		return -EPERM;
++	}
++
+ 	if ((op->data.nbytes == 0) ||
+ 	    ((op->addr.nbytes != 3) && (op->addr.nbytes != 4)))
+ 		return mtk_nor_spi_mem_prg(sp, op);
+@@ -874,6 +929,21 @@ static int mtk_nor_probe(struct platform_device *pdev)
+ 	sp->axi_s_clk = axi_s_clk;
+ 	sp->caps = caps;
+ 	sp->high_dma = caps->dma_bits > 32;
++
++	/* Fail closed: a damaged list must not leave the ranges writable */
++	if (of_property_present(pdev->dev.of_node, "tplink,protected-ranges")) {
++		ret = of_property_read_variable_u32_array(pdev->dev.of_node,
++							  "tplink,protected-ranges",
++							  sp->protect, 2,
++							  ARRAY_SIZE(sp->protect));
++		if (ret < 0 || ret % 2 ||
++		    ret != of_property_count_u32_elems(pdev->dev.of_node,
++						       "tplink,protected-ranges"))
++			return dev_err_probe(&pdev->dev, -EINVAL,
++					     "bad tplink,protected-ranges\n");
++		sp->num_protect = ret;
++	}
++
+ 	sp->buffer = dmam_alloc_coherent(&pdev->dev,
+ 				MTK_NOR_BOUNCE_BUF_SIZE + MTK_NOR_DMA_ALIGN,
+ 				&sp->buffer_dma, GFP_KERNEL);
+-- 
+2.43.0
+

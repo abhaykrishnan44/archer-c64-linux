@@ -1,0 +1,10 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# test/lab start | stop | (Python on stdin): interactive use of the lab container
+N=a8-us-lab; R=$(cd "$(dirname "$0")/../../.." && pwd)
+case "$1" in
+start) docker rm -f $N >/dev/null 2>&1; docker run -d --rm --name $N --cpus 3 --memory 1800m --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$R:/w" -w /w/src/userspace "${A8_IMAGE:-a8-build}" nice -n 15 python3 -u test/serve.py >/dev/null; for i in $(seq 40); do docker logs $N 2>/dev/null | grep -q up && break; sleep .2; done;;
+stop) docker rm -f $N >/dev/null;;
+*) docker exec -i $N python3 -c 'import socket,sys;s=socket.socket(socket.AF_UNIX);s.connect("/tmp/lab/ctl");s.sendall(sys.stdin.buffer.read());s.shutdown(1)
+while d:=s.recv(65536): sys.stdout.buffer.write(d);sys.stdout.flush()';;
+esac

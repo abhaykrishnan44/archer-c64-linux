@@ -1,0 +1,70 @@
+From 36cfd7bde9f9fc83cf568643b1d5226097b6b30e Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 18:40:24 +0000
+Subject: [PATCH] net: ethernet: mtk_eth_soc: free the scratch ring with its
+ real size
+
+Also disconnect the PHY under RTNL on removal, and clear interrupt groups
+before the Archer A8 replay.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/ethernet/mediatek/mtk_eth_soc.c |  4 ++--
+ drivers/soc/mediatek/a8_bringup.c           | 17 +++++++++++++++++
+ 2 files changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/ethernet/mediatek/mtk_eth_soc.c b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+index a2d058c02..d34663ccf 100644
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -3163,7 +3163,7 @@ static void mtk_dma_free(struct mtk_eth *eth)
+ 
+ 	if (!MTK_HAS_CAPS(soc->caps, MTK_SRAM) && eth->scratch_ring) {
+ 		dma_free_coherent(eth->dma_dev,
+-				  MTK_QDMA_RING_SIZE * soc->tx.desc_size,
++				  soc->tx.fq_dma_size * soc->tx.desc_size,
+ 				  eth->scratch_ring, eth->phy_scratch_ring);
+ 		eth->scratch_ring = NULL;
+ 		eth->phy_scratch_ring = 0;
+@@ -5228,9 +5228,9 @@ static void mtk_remove(struct platform_device *pdev)
+ 		/* not mtk_stop(): it needs RTNL and must run only once */
+ 		rtnl_lock();
+ 		dev_close(eth->netdev[i]);
+-		rtnl_unlock();
+ 		mac = netdev_priv(eth->netdev[i]);
+ 		phylink_disconnect_phy(mac->phylink);
++		rtnl_unlock();
+ 	}
+ 
+ 	mtk_wed_exit();
+diff --git a/drivers/soc/mediatek/a8_bringup.c b/drivers/soc/mediatek/a8_bringup.c
+index e5a068b81..2c0fa84fc 100644
+--- a/drivers/soc/mediatek/a8_bringup.c
++++ b/drivers/soc/mediatek/a8_bringup.c
+@@ -198,6 +198,23 @@ static int a8_replay(struct a8 *a)
+ 	usleep_range(100, 200);
+ 	writel(0, a->sgmii + 0x34);
+ 
++	/* what mtk_eth_soc set up, in case the reset above leaves any of it:
++	 * interrupts masked and ungrouped, both DMA engines idle, no tags
++	 */
++	writel(0, a->fe + 0xa28);
++	writel(0, a->fe + 0x1a1c);
++	writel(0, a->fe + 0x20);
++	writel(0, a->fe + 0xa50);
++	writel(0, a->fe + 0xa54);
++	writel(0, a->fe + 0x1a20);
++	writel(0, a->fe + 0x1a24);
++	writel(0, a->fe + 0xa04);
++	writel(0, a->fe + 0x1a04);
++	writel(0, a->fe + 0x400);
++	writel(0, a->fe + 0x404);
++	writel(0, a->fe + 0x540);
++	writel(~0, a->fe + 0xa20);
++
+ 	/* rt2880_eth_setup() of TP-Link's U-Boot, in its order */
+ 	writel(0x02000000 >> 16, a->fe + 0x50c);	/* 02:00:00:a8:00:01 */
+ 	writel(0x00a80001, a->fe + 0x508);
+-- 
+2.43.0
+

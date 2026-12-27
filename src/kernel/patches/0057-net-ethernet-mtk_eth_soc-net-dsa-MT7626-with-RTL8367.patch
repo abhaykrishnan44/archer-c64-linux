@@ -1,0 +1,150 @@
+From b95610b4c449d2626e1773eb32d660f5bd2cc6bd Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sat, 26 Dec 2026 22:18:24 +0000
+Subject: [PATCH 57/58] net: ethernet: mtk_eth_soc, net: dsa: MT7626 with
+ RTL8367S: faster packets from the LAN side
+
+- Poll in threads, like the radio driver. In softirq context Ethernet always won:
+  at 700 Mbit/s and more from the LAN side, only 5 to 50 Mbit/s left over the radio.
+- Put the switch tag behind the packet. It does not hide the headers there, so the
+  frame engine can check TCP and UDP checksums (was 10% of the processor).
+- Fetch a receive descriptor in one burst of four words.
+- Read the switch counters every 10 s instead of every 3 s.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../mediatek/mt7626-tplink-archer-a8-v1.dts   |  4 ++
+ drivers/net/dsa/realtek/rtl8365mb_main.c      |  5 +-
+ drivers/net/ethernet/mediatek/mtk_eth_soc.c   | 49 +++++++++++++++++--
+ net/dsa/tag_rtl8_4.c                          |  2 +
+ 4 files changed, 54 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts
+index 2592da22d..79170e29e 100644
+--- a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts
++++ b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts
+@@ -88,6 +88,10 @@ port@4 {
+ 				port@6 {
+ 					reg = <6>;
+ 					ethernet = <&gmac0>;
++					/* behind the packet, where it does not hide the
++					 * headers from the checksum hardware
++					 */
++					dsa-tag-protocol = "rtl8_4t";
+ 					phy-mode = "2500base-x";
+ 
+ 					fixed-link {
+diff --git a/drivers/net/dsa/realtek/rtl8365mb_main.c b/drivers/net/dsa/realtek/rtl8365mb_main.c
+index 78762e1e1..71d814083 100644
+--- a/drivers/net/dsa/realtek/rtl8365mb_main.c
++++ b/drivers/net/dsa/realtek/rtl8365mb_main.c
+@@ -484,9 +484,10 @@ enum rtl8365mb_vlan_egress_mode {
+  * to block. On the other hand, accessing MIB counters absolutely requires us to
+  * block. The solution is thus to schedule work which polls the MIB counters
+  * asynchronously and updates some private data, which the callback can then
+- * fetch atomically. Three seconds should be a good enough polling interval.
++ * fetch atomically. Every round is several hundred slow MDIO transfers (2% of a
++ * single 1.2 GHz processor at three seconds), so do it every ten seconds.
+  */
+-#define RTL8365MB_STATS_INTERVAL_JIFFIES	(3 * HZ)
++#define RTL8365MB_STATS_INTERVAL_JIFFIES	(10 * HZ)
+ 
+ enum rtl8365mb_mib_counter_index {
+ 	RTL8365MB_MIB_ifInOctets,
+diff --git a/drivers/net/ethernet/mediatek/mtk_eth_soc.c b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+index fa7dade86..e8fb0511a 100644
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -1113,6 +1113,24 @@ static inline int mtk_max_buf_size(int frag_size)
+ static bool mtk_rx_get_desc(struct mtk_eth *eth, struct mtk_rx_dma_v2 *rxd,
+ 			    struct mtk_rx_dma_v2 *dma_rxd)
+ {
++#ifdef CONFIG_A8_FAST_PATH
++	/* The ring is not cached and every access takes about 190 ns: fetch the
++	 * whole 16-byte descriptor in one burst. The hardware writes it the same
++	 * way, with the DONE bit.
++	 */
++	if (eth->soc->any_irq) {
++		register u32 a asm("r4"), b asm("r5"), c asm("r6"), d asm("r8");
++
++		asm volatile("ldmia %4, {%0, %1, %2, %3}"
++			     : "=r"(a), "=r"(b), "=r"(c), "=r"(d)
++			     : "r"(dma_rxd) : "memory");
++		rxd->rxd1 = a;
++		rxd->rxd2 = b;
++		rxd->rxd3 = c;
++		rxd->rxd4 = d;
++		return b & RX_DMA_DONE;
++	}
++#endif
+ 	rxd->rxd2 = READ_ONCE(dma_rxd->rxd2);
+ 	if (!(rxd->rxd2 & RX_DMA_DONE))
+ 		return false;
+@@ -3404,6 +3422,16 @@ static bool mtk_foreign_dsa(struct net_device *dev)
+ 	return netdev_uses_dsa(dev) && !mtk_uses_dsa(dev);
+ }
+ 
++static bool mtk_tail_dsa(struct net_device *dev)
++{
++#if IS_ENABLED(CONFIG_NET_DSA)
++	return netdev_uses_dsa(dev) &&
++	       dev->dsa_ptr->tag_ops->proto == DSA_TAG_PROTO_RTL8_4T;
++#else
++	return false;
++#endif
++}
++
+ static void mtk_gdm_config(struct mtk_eth *eth, u32 id, u32 config)
+ {
+ 	u32 val;
+@@ -3424,10 +3452,15 @@ static void mtk_gdm_config(struct mtk_eth *eth, u32 id, u32 config)
+ 	if (eth->netdev[id] && netdev_uses_dsa(eth->netdev[id]))
+ 		val |= MTK_GDMA_SPECIAL_TAG;
+ 
+-	/* MT7626 with an RTL8367S: no parsing at all, as U-Boot leaves it */
+-	if (eth->soc->any_irq && eth->netdev[id] && mtk_foreign_dsa(eth->netdev[id]))
+-		val &= ~(MTK_GDMA_ICS_EN | MTK_GDMA_TCS_EN | MTK_GDMA_UCS_EN |
+-			 MTK_GDMA_SPECIAL_TAG);
++	/* MT7626 with an RTL8367S: no parsing at all, as U-Boot leaves it. A
++	 * tag at the end of the frame does not hide the headers, though.
++	 */
++	if (eth->soc->any_irq && eth->netdev[id] && mtk_foreign_dsa(eth->netdev[id])) {
++		val &= ~MTK_GDMA_SPECIAL_TAG;
++		if (!mtk_tail_dsa(eth->netdev[id]))
++			val &= ~(MTK_GDMA_ICS_EN | MTK_GDMA_TCS_EN |
++				 MTK_GDMA_UCS_EN);
++	}
+ 
+ 	mtk_w32(eth, val, MTK_GDMA_FWD_CFG(id));
+ }
+@@ -5210,6 +5243,14 @@ static int mtk_probe(struct platform_device *pdev)
+ 	netif_napi_add(eth->dummy_dev, &eth->tx_napi, mtk_napi_tx);
+ 	netif_napi_add(eth->dummy_dev, &eth->rx_napi, mtk_napi_rx);
+ 
++	/* One processor for Ethernet and radio, and the radio driver polls in
++	 * threads. Polling here in softirq context would always win: at full
++	 * load from the LAN side, frames are taken in and the radio's reports
++	 * about sent frames are never read, so nothing leaves any more.
++	 */
++	if (eth->soc->any_irq)
++		dev_set_threaded(eth->dummy_dev, true);
++
+ 	for (i = 0; i < MTK_MAX_DEVS; i++) {
+ 		if (!eth->netdev[i])
+ 			continue;
+diff --git a/net/dsa/tag_rtl8_4.c b/net/dsa/tag_rtl8_4.c
+index 8cbaff0b7..17370431a 100644
+--- a/net/dsa/tag_rtl8_4.c
++++ b/net/dsa/tag_rtl8_4.c
+@@ -153,6 +153,8 @@ static struct sk_buff *rtl8_4t_tag_xmit(struct sk_buff *skb,
+ 	if (skb->ip_summed == CHECKSUM_PARTIAL && skb_checksum_help(skb))
+ 		return NULL;
+ 
++	skb_set_queue_mapping(skb, dsa_user_to_port(dev)->index);
++
+ 	rtl8_4_write_tag(skb, dev, skb_put(skb, RTL8_4_TAG_LEN));
+ 
+ 	return skb;
+-- 
+2.43.0
+

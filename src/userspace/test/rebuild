@@ -1,0 +1,5 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# compile + new test images (real and test variant)
+cd "$(dirname "$0")/.."; [ -n "$FULL" ] && ./rk ./build.sh a8 rootfs 2>&1 | grep -E "^(error|warning)" -A7
+./rk ./test/mkimages.sh 2>&1 | grep -E "^(error|warning: unused)|rror:|No such" -A7; ls -l ../../build/userspace/lab/fw1.bin

@@ -1,0 +1,46 @@
+From e1a7ae8ac0af2ce94fb5e6ad4d2f1c85da326c97 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 18:11:02 +0000
+Subject: [PATCH] pmdomain: mediatek: scpsys: unlock the MT7626 power
+ controller
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/pmdomain/mediatek/mtk-scpsys.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/pmdomain/mediatek/mtk-scpsys.c b/drivers/pmdomain/mediatek/mtk-scpsys.c
+index 17a5ae8d0..c4d8301e6 100644
+--- a/drivers/pmdomain/mediatek/mtk-scpsys.c
++++ b/drivers/pmdomain/mediatek/mtk-scpsys.c
+@@ -162,6 +162,8 @@ struct scp_subdomain {
+ };
+ 
+ struct scp_soc_data {
++	/* written to SPM offset 0 first, where nobody else has unlocked it */
++	u32 project_key;
+ 	const struct scp_domain_data *domains;
+ 	int num_domains;
+ 	const struct scp_subdomain *subdomains;
+@@ -1074,6 +1076,8 @@ static const struct scp_soc_data mt7622_data = {
+ };
+ 
+ static const struct scp_soc_data mt7626_data = {
++	/* the A8's U-Boot does this before it powers up ETHSYS */
++	.project_key = 0x0b160001,
+ 	.domains = scp_domain_data_mt7626,
+ 	.num_domains = ARRAY_SIZE(scp_domain_data_mt7626),
+ 	.regs = {
+@@ -1151,6 +1155,9 @@ static int scpsys_probe(struct platform_device *pdev)
+ 	if (IS_ERR(scp))
+ 		return PTR_ERR(scp);
+ 
++	if (soc->project_key)
++		writel(soc->project_key, scp->base);
++
+ 	mtk_register_power_domains(pdev, scp, soc->num_domains);
+ 
+ 	pd_data = &scp->pd_data;
+-- 
+2.43.0
+

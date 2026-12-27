@@ -1,0 +1,25 @@
+/dts-v1/;
+/ {
+	compatible = "test,a8sim";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		conn_emi: conn-emi@40000000 {
+			reg = <0x40000000 0x200000>;
+			no-map;
+		};
+	};
+
+	wifi@18000000 {
+		compatible = "mediatek,mt7626-wmac";
+		status = "disabled";	/* a8sim creates the device, with an interrupt */
+		reg = <0x18000000 0x100000>;
+		memory-region = <&conn_emi>;
+		mediatek,eeprom-data = [EEPROM];
+	};
+};

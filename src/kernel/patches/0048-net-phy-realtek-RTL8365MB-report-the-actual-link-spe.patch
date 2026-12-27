@@ -1,0 +1,55 @@
+From eb39b69ffea7e82e2409a146692214d8910780fb Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sat, 26 Dec 2026 11:27:04 +0000
+Subject: [PATCH 48/50] net: phy: realtek: RTL8365MB: report the actual link
+ speed
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/phy/realtek.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/drivers/net/phy/realtek.c b/drivers/net/phy/realtek.c
+index 8ce5705af..02a7dcf51 100644
+--- a/drivers/net/phy/realtek.c
++++ b/drivers/net/phy/realtek.c
+@@ -687,6 +687,28 @@ static void rtlgen_decode_speed(struct phy_device *phydev, int val)
+ 	}
+ }
+ 
++/* The switch maps PHY OCP 0xa400 + 2 * reg to the registers, so the actual
++ * status (0xa434) is register 0x1a. Without it a link that fell back to
++ * 100 Mbps over a cable with a bad pair is reported as 1 Gbps.
++ */
++static int rtl8365mb_phy_read_status(struct phy_device *phydev)
++{
++	int ret, val;
++
++	ret = genphy_read_status(phydev);
++	if (ret < 0 || !phydev->link || phydev->autoneg != AUTONEG_ENABLE ||
++	    !phydev->autoneg_complete)
++		return ret;
++
++	val = phy_read(phydev, 0x1a);
++	if (val < 0)
++		return val;
++
++	rtlgen_decode_speed(phydev, val);
++
++	return 0;
++}
++
+ static int rtlgen_read_status(struct phy_device *phydev)
+ {
+ 	int ret, val;
+@@ -1520,6 +1542,7 @@ static struct phy_driver realtek_drvs[] = {
+ 	}, {
+ 		PHY_ID_MATCH_EXACT(0x001cc942),
+ 		.name		= "RTL8365MB-VC Gigabit Ethernet",
++		.read_status	= rtl8365mb_phy_read_status,
+ 		/* Interrupt handling analogous to RTL8366RB */
+ 		.config_intr	= genphy_no_config_intr,
+ 		.handle_interrupt = genphy_handle_interrupt_no_ack,
+-- 
+2.43.0
+

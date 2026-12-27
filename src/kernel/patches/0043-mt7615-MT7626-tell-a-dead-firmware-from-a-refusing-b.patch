@@ -1,0 +1,36 @@
+From c443840a042df1b9376410b921dfde622bc30a37 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sat, 26 Dec 2026 07:57:54 +0000
+Subject: [PATCH 43/46] mt7615: MT7626: tell a dead firmware from a refusing
+ band
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/wireless/mediatek/mt76/mt7615/pci_init.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/pci_init.c b/drivers/net/wireless/mediatek/mt76/mt7615/pci_init.c
+index 3c6b57d58..74fa0d11b 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/pci_init.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/pci_init.c
+@@ -42,6 +42,17 @@ static void mt7626_dead_work(struct work_struct *work)
+ 	if (!dev->registered)
+ 		return;
+ 
++	/* One band may refuse to work while the other is fine. Ask something
++	 * harmless that worked at the start before giving up on both.
++	 */
++	msleep(100);
++	dev->mcu_silent = 1;
++	if (!mt7615_mcu_fw_log_2_host(dev, 0)) {
++		dev_err(dev->mt76.dev, "the radio firmware still answers, going on\n");
++		return;
++	}
++	dev->mcu_silent = MT7626_MCU_SILENT_MAX;
++
+ 	rtnl_lock();
+ 	for (i = 0; i < ARRAY_SIZE(dev->mt76.phys); i++)
+ 		if (dev->mt76.phys[i])
+-- 
+2.43.0
+

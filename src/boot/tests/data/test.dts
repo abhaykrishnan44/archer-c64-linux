@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Test fixture only. Not a board description.
+/dts-v1/;
+/ {
+	#address-cells = <1>; #size-cells = <1>;
+	model = "boot test";
+	flash@30000000 {
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>; #size-cells = <1>;
+			partition@25000 { label = "firmware"; reg = <0x25000 0x3c3000>; };
+			rootfs@0 { label = "rootfs"; reg = <0 0>; };
+		};
+	};
+};

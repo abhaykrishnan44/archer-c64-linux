@@ -1,0 +1,67 @@
+From 02bfa969cc284b4063ec13b8f7d7521589dacceb Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 20:25:06 +0000
+Subject: [PATCH] soc: mediatek: a8: log the start-up stages
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/soc/mediatek/a8_ramlog.c | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/soc/mediatek/a8_ramlog.c b/drivers/soc/mediatek/a8_ramlog.c
+index 50886a8b1..4f9454073 100644
+--- a/drivers/soc/mediatek/a8_ramlog.c
++++ b/drivers/soc/mediatek/a8_ramlog.c
+@@ -78,6 +78,12 @@ static void __iomem *a8_gpio, *a8_rgu;
+ static int a8_stage = 1;
+ module_param_named(stage, a8_stage, int, 0644);
+ 
++static void a8_stage_set(int n)
++{
++	a8_stage = n;
++	pr_info("a8: stage %d\n", n);
++}
++
+ static void a8_wait(int ms)
+ {
+ 	for (; ms > 0; ms -= 100) {
+@@ -118,9 +124,9 @@ static int a8_probe_note(struct notifier_block *nb, unsigned long event, void *d
+ 	if (event == BUS_NOTIFY_BIND_DRIVER) {
+ 		if (a8_stage < 3 || a8_stage == 5)
+ 			before = a8_stage;
+-		a8_stage = stage;
++		a8_stage_set(stage);
+ 	} else if (event == BUS_NOTIFY_BOUND_DRIVER || event == BUS_NOTIFY_DRIVER_NOT_BOUND) {
+-		a8_stage = stage == 4 && before != 5 ? 3 : before;
++		a8_stage_set(stage == 4 && before != 5 ? 3 : before);
+ 	}
+ 	return NOTIFY_DONE;
+ }
+@@ -142,21 +148,21 @@ arch_initcall(a8_stage_start);
+ 
+ static int __init a8_stage_drivers(void)
+ {
+-	a8_stage = 2;
++	a8_stage_set(2);
+ 	return bus_register_notifier(&mdio_bus_type, &a8_mdio_nb);
+ }
+ fs_initcall(a8_stage_drivers);
+ 
+ static int __init a8_stage_late(void)
+ {
+-	a8_stage = 5;
++	a8_stage_set(5);
+ 	return 0;
+ }
+ late_initcall(a8_stage_late);
+ 
+ static int __init a8_stage_init(void)
+ {
+-	a8_stage = 6;
++	a8_stage_set(6);
+ 	return 0;
+ }
+ late_initcall_sync(a8_stage_init);
+-- 
+2.43.0
+

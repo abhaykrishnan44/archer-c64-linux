@@ -1,0 +1,56 @@
+From b79bbb24a75b11459cd6acd97b219684eaeed5f1 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 18:45:02 +0000
+Subject: [PATCH] net: ethernet: mtk_eth_soc: MT7626: no MediaTek tag parsing
+ for a Realtek switch
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/ethernet/mediatek/mtk_eth_soc.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/drivers/net/ethernet/mediatek/mtk_eth_soc.c b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+index d34663ccf..8900e574f 100644
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -3371,6 +3371,14 @@ static int mtk_start_dma(struct mtk_eth *eth)
+ 	return 0;
+ }
+ 
++static bool mtk_uses_dsa(struct net_device *dev);
++
++/* A switch with a tag that this hardware cannot parse, such as Realtek's */
++static bool mtk_foreign_dsa(struct net_device *dev)
++{
++	return netdev_uses_dsa(dev) && !mtk_uses_dsa(dev);
++}
++
+ static void mtk_gdm_config(struct mtk_eth *eth, u32 id, u32 config)
+ {
+ 	u32 val;
+@@ -3391,6 +3399,11 @@ static void mtk_gdm_config(struct mtk_eth *eth, u32 id, u32 config)
+ 	if (eth->netdev[id] && netdev_uses_dsa(eth->netdev[id]))
+ 		val |= MTK_GDMA_SPECIAL_TAG;
+ 
++	/* MT7626 with an RTL8367S: no parsing at all, as U-Boot leaves it */
++	if (eth->soc->any_irq && eth->netdev[id] && mtk_foreign_dsa(eth->netdev[id]))
++		val &= ~(MTK_GDMA_ICS_EN | MTK_GDMA_TCS_EN | MTK_GDMA_UCS_EN |
++			 MTK_GDMA_SPECIAL_TAG);
++
+ 	mtk_w32(eth, val, MTK_GDMA_FWD_CFG(id));
+ }
+ 
+@@ -3554,6 +3567,10 @@ static int mtk_open(struct net_device *dev)
+ 		mtk_w32(eth, val, MTK_CDMP_IG_CTRL);
+ 
+ 		mtk_w32(eth, 0, MTK_CDMP_EG_CTRL);
++
++		if (eth->soc->any_irq && mtk_foreign_dsa(dev))
++			mtk_w32(eth, mtk_r32(eth, MTK_CDMQ_IG_CTRL) &
++				~MTK_CDMQ_STAG_EN, MTK_CDMQ_IG_CTRL);
+ 	}
+ 
+ 	return 0;
+-- 
+2.43.0
+

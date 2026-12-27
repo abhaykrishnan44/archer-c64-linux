@@ -1,0 +1,394 @@
+From 745b808e804f650c7a244d15d0e8501913e8e742 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sat, 26 Dec 2026 07:57:33 +0000
+Subject: [PATCH 42/46] MT7626: start only on request, short command timeouts,
+ 5 GHz channel band, start-up steps per band, image with the Wi-Fi uplink
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/mediatek/Makefile           |  1 +
+ .../mt7626-tplink-archer-a8-v1-uplink.dts     | 20 ++++++++
+ .../net/wireless/mediatek/mt76/mt7615/init.c  |  5 ++
+ .../net/wireless/mediatek/mt76/mt7615/main.c  | 16 +++++-
+ .../net/wireless/mediatek/mt76/mt7615/mcu.c   | 23 ++++++++-
+ .../wireless/mediatek/mt76/mt7615/mt7615.h    | 10 ++++
+ .../wireless/mediatek/mt76/mt7615/mt7626.c    | 23 ++++++++-
+ .../wireless/mediatek/mt76/mt7615/pci_init.c  | 51 ++++++++++++++++++-
+ 8 files changed, 143 insertions(+), 6 deletions(-)
+ create mode 100644 arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-uplink.dts
+
+diff --git a/arch/arm/boot/dts/mediatek/Makefile b/arch/arm/boot/dts/mediatek/Makefile
+index 291b4395e..55cc068e5 100644
+--- a/arch/arm/boot/dts/mediatek/Makefile
++++ b/arch/arm/boot/dts/mediatek/Makefile
+@@ -3,6 +3,7 @@ dtb-$(CONFIG_MACH_MT7626) += \
+ 	mt7626-archer-c80-v1-ram.dtb \
+ 	mt7626-tplink-archer-a8-v1.dtb \
+ 	mt7626-tplink-archer-a8-v1-wired.dtb \
++	mt7626-tplink-archer-a8-v1-uplink.dtb \
+ 	mt7626-tplink-archer-a8-v1-inherit.dtb \
+ 	mt7626-tplink-archer-a8-v1-diag.dtb \
+ 	mt7626-tplink-archer-a8-v1-backup.dtb
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-uplink.dts b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-uplink.dts
+new file mode 100644
+index 000000000..7b6aef56a
+--- /dev/null
++++ b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-uplink.dts
+@@ -0,0 +1,20 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Test image with Wi-Fi: as the wired one, a router whose page nobody opens
++ * within 10 minutes restarts into the upload page (a8.test), and the log is kept
++ * in RAM across a restart. The radio driver only starts when user space asks.
++ */
++#include "mt7626-tplink-archer-a8-v1.dts"
++
++/ {
++	chosen {
++		bootargs = "earlycon=a8ram,mmio,0x41a04000,0x1c000 keep_bootcon a8.test=600";
++	};
++
++	leds {
++		/* blinks until the router program says that it is ready */
++		led-power {
++			linux,default-trigger = "timer";
++		};
++	};
++};
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/init.c b/drivers/net/wireless/mediatek/mt76/mt7615/init.c
+index c56a94ddc..05954dab1 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/init.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/init.c
+@@ -410,6 +410,11 @@ mt7615_init_wiphy(struct ieee80211_hw *hw)
+ 	/* mac80211 would queue up to 16 MiB per radio; these boards have 32 */
+ 	if (is_mt7626(&phy->dev->mt76))
+ 		wiphy->txq_memory_limit = MT7626_TXQ_MEMORY_LIMIT;
++	/* a client band must not take over the country of the network it joins:
++	 * the other band has its own access point
++	 */
++	if (is_mt7626(&phy->dev->mt76))
++		wiphy->regulatory_flags |= REGULATORY_COUNTRY_IE_IGNORE;
+ 
+ 	/* UNKNOWN: radar detection on MT7626, so do not offer DFS channels */
+ 	if (is_mt7663(&phy->dev->mt76) || is_mt7626(&phy->dev->mt76)) {
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/main.c b/drivers/net/wireless/mediatek/mt76/mt7615/main.c
+index eb9c754ac..9a3f75106 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/main.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/main.c
+@@ -87,6 +87,7 @@ static int mt7615_start(struct ieee80211_hw *hw)
+ 
+ out:
+ 	mt7615_mutex_release(dev);
++	mt7626_step(dev, "band %d: start: %d\n", phy != &dev->phy, ret);
+ 
+ 	return ret;
+ }
+@@ -240,6 +241,9 @@ static int mt7615_add_interface(struct ieee80211_hw *hw,
+ 	ret = mt7615_mcu_add_dev_info(phy, vif, true);
+ out:
+ 	mt7615_mutex_release(dev);
++	mt7626_step(dev, "band %d: interface type %d, bss %d omac %d wmm %d: %d\n",
++		    ext_phy, vif->type, mvif->mt76.idx, mvif->mt76.omac_idx,
++		    mvif->mt76.wmm_idx, ret);
+ 
+ 	return ret;
+ }
+@@ -287,6 +291,7 @@ int mt7615_set_channel(struct mt76_phy *mphy)
+ 	struct mt7615_phy *phy = mphy->priv;
+ 	struct mt7615_dev *dev = phy->dev;
+ 	bool ext_phy = phy != &dev->phy;
++	ktime_t t0 = ktime_get();
+ 	int ret;
+ 
+ 	mt76_connac_pm_wake(mphy, &dev->pm);
+@@ -329,6 +334,11 @@ int mt7615_set_channel(struct mt76_phy *mphy)
+ 
+ out:
+ 	mt76_connac_power_save_sched(mphy, &dev->pm);
++	if (ret || !mphy->offchannel)
++		mt7626_step(dev, "band %d: channel %d, centre %d MHz, width %d, %lld ms: %d\n",
++			    ext_phy, mphy->chandef.chan->hw_value,
++			    mphy->chandef.center_freq1, mphy->chandef.width,
++			    ktime_ms_delta(ktime_get(), t0), ret);
+ 
+ 	if (!mt76_testmode_enabled(phy->mt76)) {
+ 		unsigned long timeout = mt7615_get_macwork_timeout(dev);
+@@ -612,7 +622,8 @@ static void mt7615_bss_info_changed(struct ieee80211_hw *hw,
+ 		mt7615_mcu_set_protection(phy, vif, info->ht_operation_mode,
+ 					  info->use_cts_prot);
+ 
+-	if (changed & BSS_CHANGED_PS)
++	/* a command of the offload firmware, which MT7626 does not have */
++	if ((changed & BSS_CHANGED_PS) && !is_mt7626(&dev->mt76))
+ 		mt76_connac_mcu_set_vif_ps(&dev->mt76, vif);
+ 
+ 	if ((changed & BSS_CHANGED_ARP_FILTER) &&
+@@ -677,6 +688,9 @@ int mt7615_mac_sta_add(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+ 	mt7615_mac_wtbl_update(dev, idx,
+ 			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
+ 	err = mt7615_mcu_sta_add(&dev->phy, vif, sta, true);
++	mt7626_step(dev, "band %d: %s as entry %d: %d\n", mvif->mt76.band_idx,
++		    vif->type == NL80211_IFTYPE_STATION ? "access point" :
++		    "station", idx, err);
+ 	if (err)
+ 		return err;
+ 
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c b/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c
+index a166b3d22..95f7a83e0 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c
+@@ -78,6 +78,11 @@ void mt7615_mcu_fill_msg(struct mt7615_dev *dev, struct sk_buff *skb,
+ 	/* MT7626 calibrates before it answers; the vendor code allows 60 s */
+ 	if (is_mt7626(&dev->mt76) && cmd == MCU_EXT_CMD(EFUSE_BUFFER_MODE))
+ 		dev->mt76.mcu.timeout = 65 * HZ;
++	/* Everything else answers in milliseconds. Do not hold the network lock
++	 * for long when the MCU is gone.
++	 */
++	else if (is_mt7626(&dev->mt76))
++		dev->mt76.mcu.timeout = dev->mcu_silent ? HZ / 2 : 5 * HZ;
+ 
+ 	seq = ++dev->mt76.mcu.msg_seq & 0xf;
+ 	if (!seq)
+@@ -142,12 +147,18 @@ EXPORT_SYMBOL_GPL(mt7615_mcu_fill_msg);
+ int mt7615_mcu_parse_response(struct mt76_dev *mdev, int cmd,
+ 			      struct sk_buff *skb, int seq)
+ {
++	struct mt7615_dev *dev = container_of(mdev, struct mt7615_dev, mt76);
+ 	struct mt7615_mcu_rxd *rxd;
+ 	int ret = 0;
+ 
+ 	if (!skb) {
+ 		dev_err(mdev->dev, "Message %08x (seq %d) timeout\n",
+ 			cmd, seq);
++		if (is_mt7626(mdev) &&
++		    ++dev->mcu_silent == MT7626_MCU_SILENT_MAX) {
++			dev_err(mdev->dev, "the radio firmware is dead, no more commands\n");
++			schedule_work(&dev->dead_work);
++		}
+ 		return -ETIMEDOUT;
+ 	}
+ 
+@@ -155,6 +166,9 @@ int mt7615_mcu_parse_response(struct mt76_dev *mdev, int cmd,
+ 	if (seq != rxd->seq)
+ 		return -EAGAIN;
+ 
++	if (dev->mcu_silent < MT7626_MCU_SILENT_MAX)
++		dev->mcu_silent = 0;
++
+ 	if (cmd == MCU_CMD(PATCH_SEM_CONTROL)) {
+ 		skb_pull(skb, sizeof(*rxd) - 4);
+ 		ret = *skb->data;
+@@ -207,6 +221,11 @@ mt7615_mcu_send_message(struct mt76_dev *mdev, struct sk_buff *skb,
+ 	struct mt7615_dev *dev = container_of(mdev, struct mt7615_dev, mt76);
+ 	enum mt76_mcuq_id qid;
+ 
++	if (is_mt7626(mdev) && dev->mcu_silent >= MT7626_MCU_SILENT_MAX) {
++		dev_kfree_skb(skb);
++		return -EIO;
++	}
++
+ 	mt7615_mcu_fill_msg(dev, skb, cmd, seq);
+ 	/* MT7626 takes commands on the MCU ring from the start; only firmware
+ 	 * data goes through the download ring.
+@@ -2276,8 +2295,10 @@ int mt7615_mcu_set_chan_info(struct mt7615_phy *phy, int cmd)
+ 	else
+ 		req.switch_reason = CH_SWITCH_NORMAL;
+ 
+-	/* UNKNOWN: which channel_band the vendor passes on 5 GHz; 0 is sent */
+ 	if (is_mt7626(&dev->mt76)) {
++		/* VENDOR: SetATEChannel turns 0 into 1 for channels 36 to 165 */
++		if (chandef->chan->band == NL80211_BAND_5GHZ)
++			req.channel_band = 1;
+ 		/* 0 without a second segment, as the vendor code sends it */
+ 		if (!freq2)
+ 			req.center_chan2 = 0;
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h b/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h
+index 815e77773..bb0a27c7d 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h
+@@ -43,6 +43,13 @@
+ #define MT7626_RX_MCU_RING_SIZE		128
+ #define MT7626_TOKEN_SIZE		512
+ #define MT7626_TXQ_MEMORY_LIMIT		SZ_1M	/* per radio */
++#define MT7626_MCU_SILENT_MAX		3	/* then no more commands */
++
++/* start-up steps of either band, for finding out how far a new unit gets */
++#define mt7626_step(dev, fmt, ...) do {					\
++	if (is_mt7626(&(dev)->mt76))					\
++		dev_info((dev)->mt76.dev, fmt, ##__VA_ARGS__);		\
++} while (0)
+ 
+ #define MT7615_DRV_OWN_RETRY_COUNT	10
+ 
+@@ -275,6 +282,9 @@ struct mt7615_dev {
+ 	const u32 *reg_map;
+ 
+ 	struct work_struct mcu_work;
++	struct work_struct dead_work;	/* MT7626: firmware stopped answering */
++	u8 mcu_silent;			/* commands in a row without an answer */
++	bool registered;
+ 
+ 	struct work_struct reset_work;
+ 	wait_queue_head_t reset_wait;
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt7626.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt7626.c
+index 5e667b560..238c71a59 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mt7626.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt7626.c
+@@ -241,10 +241,20 @@ static int mt7626_check_power(struct mt7626_soc *soc)
+ 		return -ENODEV;
+ 	}
+ 
++	/* INFERRED: a warm restart can leave the marker of the last run behind.
++	 * The MCU is held in reset here, so nobody else writes it. If it can be
++	 * cleared, waiting for it after the release works as after power-on.
++	 */
+ 	if (mt7626_rd(soc, MT7626_CONN, MT7626_CONN_BOOT_MARK) ==
+ 	    MT7626_CONN_BOOT_MARK_READY) {
+-		dev_err(soc->dev, "MCU already ran since power-on, power cycle needed\n");
+-		return -EBUSY;
++		mt7626_wr(soc, MT7626_CONN, MT7626_CONN_BOOT_MARK, 0);
++		val = mt7626_rd(soc, MT7626_CONN, MT7626_CONN_BOOT_MARK);
++		if (val) {
++			dev_err(soc->dev, "MCU already ran since power-on and its marker stays (%08x), power cycle needed\n",
++				val);
++			return -EBUSY;
++		}
++		dev_info(soc->dev, "marker of an earlier run cleared\n");
+ 	}
+ 
+ 	return 0;
+@@ -422,10 +432,12 @@ static int mt7626_soc_start(struct mt7626_soc *soc)
+ {
+ 	int i, ret;
+ 
++	dev_info(soc->dev, "step 1: power and identity\n");
+ 	ret = mt7626_check_power(soc);
+ 	if (ret)
+ 		return ret;
+ 
++	dev_info(soc->dev, "step 2: first firmware images, MCU start\n");
+ 	for (i = 0; i < ARRAY_SIZE(mt7626_boot_images); i++) {
+ 		ret = mt7626_load_emi(soc, &mt7626_boot_images[i]);
+ 		if (ret)
+@@ -436,6 +448,7 @@ static int mt7626_soc_start(struct mt7626_soc *soc)
+ 	if (ret)
+ 		return ret;
+ 
++	dev_info(soc->dev, "step 3: MCU runs, main firmware images\n");
+ 	ret = mt7626_check_dma_idle(soc);
+ 	if (ret)
+ 		return ret;
+@@ -456,6 +469,12 @@ static int mt7626_wmac_probe(struct platform_device *pdev)
+ 	struct resource *res;
+ 	int i, irq, ret;
+ 
++	/* The images are on the root filesystem, and user space must be able to
++	 * decide against the radio after a crash: only an explicit bind starts it.
++	 */
++	if (system_state < SYSTEM_RUNNING)
++		return -ENODEV;
++
+ 	irq = platform_get_irq(pdev, 0);
+ 	if (irq < 0)
+ 		return irq;
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/pci_init.c b/drivers/net/wireless/mediatek/mt76/mt7615/pci_init.c
+index 00622f1e6..3c6b57d58 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/pci_init.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/pci_init.c
+@@ -30,6 +30,25 @@ static void mt7615_pci_init_work(struct work_struct *work)
+ 	mt7615_init_work(dev);
+ }
+ 
++/* Take the interfaces of both bands down, so that nobody believes in a network
++ * that is not on the air.
++ */
++static void mt7626_dead_work(struct work_struct *work)
++{
++	struct mt7615_dev *dev = container_of(work, struct mt7615_dev,
++					      dead_work);
++	int i;
++
++	if (!dev->registered)
++		return;
++
++	rtnl_lock();
++	for (i = 0; i < ARRAY_SIZE(dev->mt76.phys); i++)
++		if (dev->mt76.phys[i])
++			cfg80211_shutdown_all_interfaces(dev->mt76.phys[i]->hw->wiphy);
++	rtnl_unlock();
++}
++
+ static int mt7615_init_hardware(struct mt7615_dev *dev)
+ {
+ 	u32 addr = mt7615_reg_map(dev, MT_EFUSE_BASE);
+@@ -38,6 +57,7 @@ static int mt7615_init_hardware(struct mt7615_dev *dev)
+ 	mt76_wr(dev, MT_INT_SOURCE_CSR, ~0);
+ 
+ 	INIT_WORK(&dev->mcu_work, mt7615_pci_init_work);
++	INIT_WORK(&dev->dead_work, mt7626_dead_work);
+ 	ret = mt7615_eeprom_init(dev, addr);
+ 	if (ret < 0)
+ 		return ret;
+@@ -87,6 +107,21 @@ int mt7615_register_device(struct mt7615_dev *dev)
+ 	if (ret)
+ 		return ret;
+ 
++	/* On MT7626 calibration may take long. Finish before any interface can
++	 * exist, so that nobody waits for it with the network lock held, and a
++	 * dead MCU fails the probe instead of leaving radios that do nothing.
++	 */
++	if (is_mt7626(&dev->mt76)) {
++		dev_info(dev->mt76.dev, "step 4: firmware start and calibration\n");
++		mt7615_pci_init_work(&dev->mcu_work);
++		if (!test_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state) ||
++		    dev->mcu_silent) {
++			dev_err(dev->mt76.dev, "firmware start or calibration failed\n");
++			return -EIO;
++		}
++		dev_info(dev->mt76.dev, "step 5: calibrated, registering the bands\n");
++	}
++
+ 	ret = mt76_register_device(&dev->mt76, true, mt76_rates,
+ 				   ARRAY_SIZE(mt76_rates));
+ 	if (ret)
+@@ -96,16 +131,26 @@ int mt7615_register_device(struct mt7615_dev *dev)
+ 	if (ret)
+ 		return ret;
+ 
+-	ieee80211_queue_work(mt76_hw(dev), &dev->mcu_work);
++	if (!is_mt7626(&dev->mt76))
++		ieee80211_queue_work(mt76_hw(dev), &dev->mcu_work);
+ 	mt7615_init_txpower(dev, &dev->mphy.sband_2g.sband);
+ 	mt7615_init_txpower(dev, &dev->mphy.sband_5g.sband);
+ 
+ 	if (dev->dbdc_support) {
+ 		ret = mt7615_register_ext_phy(dev);
+-		if (ret)
++		if (is_mt7626(&dev->mt76)) {
++			if (ret)
++				dev_err(dev->mt76.dev, "band 1 (5 GHz) not registered: %d; band 0 goes on alone\n",
++					ret);
++			else
++				dev_info(dev->mt76.dev, "step 6: both bands registered\n");
++		} else if (ret) {
+ 			return ret;
++		}
+ 	}
+ 
++	dev->registered = true;
++
+ 	return mt7615_init_debugfs(dev);
+ }
+ 
+@@ -113,6 +158,8 @@ void mt7615_unregister_device(struct mt7615_dev *dev)
+ {
+ 	bool mcu_running;
+ 
++	dev->registered = false;
++	cancel_work_sync(&dev->dead_work);
+ 	mcu_running = mt7615_wait_for_mcu_init(dev);
+ 
+ 	mt7615_unregister_ext_phy(dev);
+-- 
+2.43.0
+

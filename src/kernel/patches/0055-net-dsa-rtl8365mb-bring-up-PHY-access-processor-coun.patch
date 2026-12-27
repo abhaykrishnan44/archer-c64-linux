@@ -1,0 +1,209 @@
+From 7cd159760ba568ea2bec3a8f304ad8d5d4898d83 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sat, 26 Dec 2026 17:21:24 +0000
+Subject: [PATCH 55/56] net: dsa: rtl8365mb: bring-up: PHY access, processor
+ counters, memory timing
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/dsa/realtek/rtl8365mb_main.c | 145 ++++++++++++++++++++++-
+ 1 file changed, 144 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/dsa/realtek/rtl8365mb_main.c b/drivers/net/dsa/realtek/rtl8365mb_main.c
+index 308b88abb..78762e1e1 100644
+--- a/drivers/net/dsa/realtek/rtl8365mb_main.c
++++ b/drivers/net/dsa/realtek/rtl8365mb_main.c
+@@ -99,6 +99,7 @@
+ #include <linux/mutex.h>
+ #include <linux/of_irq.h>
+ #include <linux/regmap.h>
++#include <linux/dma-mapping.h>
+ #include <linux/if_bridge.h>
+ #include <linux/if_vlan.h>
+ #include <linux/phylink.h>
+@@ -3056,6 +3057,120 @@ static int rtl8365mb_reset_chip(struct realtek_priv *priv)
+ }
+ 
+ #ifdef CONFIG_A8_BRINGUP
++/* event counters of the processor: write four event numbers, read the counts */
++static ssize_t a8_pmu_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	u32 v[5], i;
++
++	asm volatile("mrc p15, 0, %0, c9, c13, 0" : "=r"(v[0]));
++	for (i = 0; i < 4; i++) {
++		asm volatile("mcr p15, 0, %0, c9, c12, 5" : : "r"(i));
++		isb();
++		asm volatile("mrc p15, 0, %0, c9, c13, 2" : "=r"(v[i + 1]));
++	}
++	return sysfs_emit(buf, "%lld %u %u %u %u %u\n", ktime_get_ns(), v[0], v[1],
++			  v[2], v[3], v[4]);
++}
++
++static ssize_t a8_pmu_store(struct device *dev, struct device_attribute *attr,
++			    const char *buf, size_t len)
++{
++	u32 e[4], i;
++
++	if (sscanf(buf, "%x %x %x %x", &e[0], &e[1], &e[2], &e[3]) != 4)
++		return -EINVAL;
++	asm volatile("mcr p15, 0, %0, c9, c12, 0" : : "r"(7));
++	for (i = 0; i < 4; i++) {
++		asm volatile("mcr p15, 0, %0, c9, c12, 5" : : "r"(i));
++		isb();
++		asm volatile("mcr p15, 0, %0, c9, c13, 1" : : "r"(e[i]));
++	}
++	asm volatile("mcr p15, 0, %0, c9, c12, 1" : : "r"(0x8000000f));
++	return len;
++}
++static DEVICE_ATTR_ADMIN_RW(a8_pmu);
++
++/* ns per read when every read misses what is smaller than size */
++static u32 a8_latency(void *mem, u32 size)
++{
++	u32 i, n = size / 64, step = 0, *p, **q = mem;
++	ktime_t t;
++
++	for (i = 0; i < n; i++) {
++		u32 next = (step + 1021) % n;	/* 1021 is prime: visits all */
++
++		*(void **)(mem + step * 64) = mem + next * 64;
++		step = next;
++	}
++	t = ktime_get();
++	for (i = 0; i < 400000; i++)
++		q = READ_ONCE(*(void **)q);
++	p = (u32 *)q;
++	OPTIMIZER_HIDE_VAR(p);
++	return (u32)ktime_us_delta(ktime_get(), t) / 400;
++}
++
++/* processor control bits, real clock and memory speed (test images only) */
++static int a8_cpu_show(char *buf, struct device *priv_dev)
++{
++	dma_addr_t da;
++	u32 actlr, sctlr, l2, prrr, c0, c1, us, i;
++	void *a = kmalloc(65536, GFP_KERNEL), *b = kmalloc(65536, GFP_KERNEL);
++	ktime_t t;
++	int n = 0;
++
++	asm volatile("mrc p15, 0, %0, c1, c0, 1" : "=r"(actlr));
++	asm volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
++	asm volatile("mrc p15, 1, %0, c9, c0, 2" : "=r"(l2));
++	asm volatile("mrc p15, 0, %0, c10, c2, 0" : "=r"(prrr));
++	n += sysfs_emit_at(buf, n, "cpu actlr %08x sctlr %08x l2ctlr %08x prrr %08x\n",
++			   actlr, sctlr, l2, prrr);
++	asm volatile("mcr p15, 0, %0, c9, c12, 0" : : "r"(5));
++	asm volatile("mcr p15, 0, %0, c9, c12, 1" : : "r"(0x80000000));
++	asm volatile("mrc p15, 0, %0, c9, c13, 0" : "=r"(c0));
++	t = ktime_get();
++	mdelay(5);
++	asm volatile("mrc p15, 0, %0, c9, c13, 0" : "=r"(c1));
++	us = ktime_us_delta(ktime_get(), t);
++	n += sysfs_emit_at(buf, n, "cpu clock %u kHz\n", (c1 - c0) / us * 1000);
++	if (a && b) {
++		t = ktime_get();
++		for (i = 0; i < 64; i++)
++			memcpy(a, b, 65536);
++		n += sysfs_emit_at(buf, n, "copy 64K blocks %lld MB/s\n",
++				   div64_s64(64 * 65536, ktime_us_delta(ktime_get(), t)));
++		t = ktime_get();
++		for (i = 0; i < 4096; i++)
++			memcpy(a, b, 4096);
++		n += sysfs_emit_at(buf, n, "copy 4K blocks %lld MB/s\n",
++				   div64_s64(4096 * 4096, ktime_us_delta(ktime_get(), t)));
++	}
++	kfree(a);
++	kfree(b);
++	a = (void *)__get_free_pages(GFP_KERNEL | __GFP_NOWARN, 9);
++	b = dma_alloc_coherent(priv_dev, 4096, &da, GFP_KERNEL);
++	if (a)
++		n += sysfs_emit_at(buf, n, "read delay ns: 16K %u 64K %u 128K %u 256K %u 512K %u 2M %u\n",
++				   a8_latency(a, SZ_16K), a8_latency(a, SZ_64K), a8_latency(a, SZ_128K),
++				   a8_latency(a, SZ_256K), a8_latency(a, SZ_512K), a8_latency(a, SZ_2M));
++	if (b) {
++		t = ktime_get();
++		for (i = 0; i < 100000; i++)
++			(void)READ_ONCE(((u32 *)b)[(i * 4) & 1023]);
++		n += sysfs_emit_at(buf, n, "uncached read %u ns\n", (u32)ktime_us_delta(ktime_get(), t) / 100);
++		dma_free_coherent(priv_dev, 4096, b, da);
++	}
++	for (i = 0; i < 3; i++) {
++		asm volatile("mcr p15, 2, %0, c0, c0, 0" : : "r"(i));
++		isb();
++		asm volatile("mrc p15, 1, %0, c0, c0, 0" : "=r"(c0));
++		n += sysfs_emit_at(buf, n, "ccsidr %u %08x (%u KB)\n", i, c0,
++				   ((c0 >> 13 & 0x7fff) + 1) * ((c0 >> 3 & 0x3ff) + 1) * (16 << (c0 & 7)) / 1024);
++	}
++	free_pages((unsigned long)a, 9);
++	return n;
++}
++
+ /* Read-only state dump, for a router without a console */
+ static ssize_t a8_regs_show(struct device *dev, struct device_attribute *attr,
+ 			    char *buf)
+@@ -3070,10 +3185,12 @@ static ssize_t a8_regs_show(struct device *dev, struct device_attribute *attr,
+ 				   0x0424, 0x0500, 0x0501, 0x0502, 0x0503, 0x0504 };
+ 	static const u16 phy[] = { 0xa400, 0xa402, 0xa40a, 0xa414, 0xa428, 0xa434, 0xa5d0 };
+ 	struct realtek_priv *priv = dev_get_drvdata(dev);
++	struct device *conduit_dev = dev->parent && dev->parent->parent ? dev->parent->parent : dev;
+ 	int i, p, n = 0;
+ 	u32 val;
+ 	u16 v;
+ 
++	n = a8_cpu_show(buf, conduit_dev);
+ 	for (i = 0; i < ARRAY_SIZE(sw); i++)
+ 		if (!regmap_read(priv->map, sw[i], &val))
+ 			n += sysfs_emit_at(buf, n, "switch %04x: %04x\n", sw[i], val);
+@@ -3089,7 +3206,30 @@ static ssize_t a8_regs_show(struct device *dev, struct device_attribute *attr,
+ 	}
+ 	return n;
+ }
+-static DEVICE_ATTR_ADMIN_RO(a8_regs);
++
++/* "PORT REG": print one PHY register to the log; "PORT REG VALUE": write it */
++static ssize_t a8_regs_store(struct device *dev, struct device_attribute *attr,
++			     const char *buf, size_t len)
++{
++	struct realtek_priv *priv = dev_get_drvdata(dev);
++	unsigned int port, reg, val;
++	int n, ret;
++	u16 v = 0;
++
++	n = sscanf(buf, "%u %x %x", &port, &reg, &val);
++	if (n < 2 || port > 4 || reg < 0xa400 || reg > 0xffff || (reg & 1))
++		return -EINVAL;
++	if (n == 3)
++		ret = rtl8365mb_phy_ocp_write(priv, port, reg, val);
++	else
++		ret = rtl8365mb_phy_ocp_read(priv, port, reg, &v);
++	if (ret)
++		return ret;
++	if (n == 2)
++		dev_info(dev, "ocp %u %04x = %04x\n", port, reg, v);
++	return len;
++}
++static DEVICE_ATTR_ADMIN_RW(a8_regs);
+ #endif
+ 
+ static int rtl8365mb_setup(struct dsa_switch *ds)
+@@ -3319,6 +3459,8 @@ static int rtl8365mb_setup(struct dsa_switch *ds)
+ 	rtl8365mb_stats_setup(priv);
+ 
+ #ifdef CONFIG_A8_BRINGUP
++	if (device_create_file(priv->dev, &dev_attr_a8_pmu))
++		dev_warn(priv->dev, "no a8_pmu\n");
+ 	if (device_create_file(priv->dev, &dev_attr_a8_regs))
+ 		dev_warn(priv->dev, "no a8_regs\n");
+ #endif
+@@ -3336,6 +3478,7 @@ static void rtl8365mb_teardown(struct dsa_switch *ds)
+ 	struct realtek_priv *priv = ds->priv;
+ 
+ #ifdef CONFIG_A8_BRINGUP
++	device_remove_file(priv->dev, &dev_attr_a8_pmu);
+ 	device_remove_file(priv->dev, &dev_attr_a8_regs);
+ #endif
+ 	rtl8365mb_stats_teardown(priv);
+-- 
+2.43.0
+

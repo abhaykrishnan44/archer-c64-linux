@@ -1,0 +1,93 @@
+From 2889b3db6f2dc0ac8220c673bcfc4d806a1dbf8c Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 17:58:30 +0000
+Subject: [PATCH] pmdomain: mediatek: scpsys: add MT7626 ETHSYS domain
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/pmdomain/mediatek/mtk-scpsys.c   | 33 ++++++++++++++++++++++++
+ include/dt-bindings/power/mt7626-power.h |  7 +++++
+ 2 files changed, 40 insertions(+)
+ create mode 100644 include/dt-bindings/power/mt7626-power.h
+
+diff --git a/drivers/pmdomain/mediatek/mtk-scpsys.c b/drivers/pmdomain/mediatek/mtk-scpsys.c
+index 1a80c1537..17a5ae8d0 100644
+--- a/drivers/pmdomain/mediatek/mtk-scpsys.c
++++ b/drivers/pmdomain/mediatek/mtk-scpsys.c
+@@ -17,6 +17,7 @@
+ #include <dt-bindings/power/mt2712-power.h>
+ #include <dt-bindings/power/mt6797-power.h>
+ #include <dt-bindings/power/mt7622-power.h>
++#include <dt-bindings/power/mt7626-power.h>
+ #include <dt-bindings/power/mt7623a-power.h>
+ #include <dt-bindings/power/mt8173-power.h>
+ 
+@@ -869,6 +870,25 @@ static const struct scp_domain_data scp_domain_data_mt7622[] = {
+ 	},
+ };
+ 
++/*
++ * MT7626 power domain support: only the MT7622 ETHSYS domain. Register, status
++ * bit and bus protection bits match the MT7626 U-Boot (leopard_ethifsys_init).
++ * The Wi-Fi subsystem is on after boot and is not described here.
++ */
++
++static const struct scp_domain_data scp_domain_data_mt7626[] = {
++	[MT7626_POWER_DOMAIN_ETHSYS] = {
++		.name = "ethsys",
++		.sta_mask = PWR_STATUS_ETHSYS,
++		.ctl_offs = SPM_ETHSYS_PWR_CON,
++		.sram_pdn_bits = GENMASK(11, 8),
++		.sram_pdn_ack_bits = GENMASK(15, 12),
++		.clk_id = {CLK_NONE},
++		.bus_prot_mask = MT7622_TOP_AXI_PROT_EN_ETHSYS,
++		.caps = MTK_SCPD_ACTIVE_WAKEUP,
++	},
++};
++
+ /*
+  * MT7623A power domain support
+  */
+@@ -1053,6 +1073,16 @@ static const struct scp_soc_data mt7622_data = {
+ 	.bus_prot_reg_update = true,
+ };
+ 
++static const struct scp_soc_data mt7626_data = {
++	.domains = scp_domain_data_mt7626,
++	.num_domains = ARRAY_SIZE(scp_domain_data_mt7626),
++	.regs = {
++		.pwr_sta_offs = SPM_PWR_STATUS,
++		.pwr_sta2nd_offs = SPM_PWR_STATUS_2ND
++	},
++	.bus_prot_reg_update = true,
++};
++
+ static const struct scp_soc_data mt7623a_data = {
+ 	.domains = scp_domain_data_mt7623a,
+ 	.num_domains = ARRAY_SIZE(scp_domain_data_mt7623a),
+@@ -1092,6 +1122,9 @@ static const struct of_device_id of_scpsys_match_tbl[] = {
+ 	}, {
+ 		.compatible = "mediatek,mt7622-scpsys",
+ 		.data = &mt7622_data,
++	}, {
++		.compatible = "mediatek,mt7626-scpsys",
++		.data = &mt7626_data,
+ 	}, {
+ 		.compatible = "mediatek,mt7623a-scpsys",
+ 		.data = &mt7623a_data,
+diff --git a/include/dt-bindings/power/mt7626-power.h b/include/dt-bindings/power/mt7626-power.h
+new file mode 100644
+index 000000000..ea1cd3690
+--- /dev/null
++++ b/include/dt-bindings/power/mt7626-power.h
+@@ -0,0 +1,7 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _DT_BINDINGS_POWER_MT7626_POWER_H
++#define _DT_BINDINGS_POWER_MT7626_POWER_H
++
++#define MT7626_POWER_DOMAIN_ETHSYS	0
++
++#endif
+-- 
+2.43.0
+

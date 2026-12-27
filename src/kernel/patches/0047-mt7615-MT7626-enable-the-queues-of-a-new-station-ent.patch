@@ -1,0 +1,94 @@
+From 64aeed09c621c5d5d2d14198bc9fa9477301a5dc Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sat, 26 Dec 2026 09:38:39 +0000
+Subject: [PATCH 47/50] mt7615: MT7626: enable the queues of a new station
+ entry; bring-up switches for data frames
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../net/wireless/mediatek/mt76/mt7615/mac.c   | 19 +++++++++++++++++++
+ .../net/wireless/mediatek/mt76/mt7615/main.c  |  7 +++++++
+ .../net/wireless/mediatek/mt76/mt7615/regs.h  |  5 +++++
+ 3 files changed, 31 insertions(+)
+
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mac.c b/drivers/net/wireless/mediatek/mt76/mt7615/mac.c
+index 13e022690..d77ee1ebe 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mac.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mac.c
+@@ -713,6 +713,15 @@ mt7615_mac_tx_rate_val(struct mt7615_dev *dev,
+ 	return rateval;
+ }
+ 
++/* MT7626 bring-up switches: 1 = data frames through the ALTX queue, 2 = data
++ * frames at the fixed rate in mt7626_rate. The one open driver known to work on
++ * this chip does both, with rate 0 (1 Mbit/s).
++ */
++static uint mt7626_data;
++module_param(mt7626_data, uint, 0644);
++static uint mt7626_rate;
++module_param(mt7626_rate, uint, 0644);
++
+ int mt7615_mac_write_txwi(struct mt7615_dev *dev, __le32 *txwi,
+ 			  struct sk_buff *skb, struct mt76_wcid *wcid,
+ 			  struct ieee80211_sta *sta, int pid,
+@@ -764,6 +773,10 @@ int mt7615_mac_write_txwi(struct mt7615_dev *dev, __le32 *txwi,
+ 			mt7615_lmac_mapping(dev, skb_get_queue_mapping(skb));
+ 	}
+ 
++	if (is_mt7626(&dev->mt76) && !beacon && qid < MT_TXQ_PSD &&
++	    (mt7626_data & 1))
++		q_idx = phy_idx ? MT_LMAC_ALTX1 : MT_LMAC_ALTX0;
++
+ 	val = FIELD_PREP(MT_TXD0_TX_BYTES, skb->len + sz_txd) |
+ 	      FIELD_PREP(MT_TXD0_P_IDX, MT_TX_PORT_IDX_LMAC) |
+ 	      FIELD_PREP(MT_TXD0_Q_IDX, q_idx);
+@@ -827,6 +840,12 @@ int mt7615_mac_write_txwi(struct mt7615_dev *dev, __le32 *txwi,
+ 			txwi[2] |= cpu_to_le32(MT_TXD2_BA_DISABLE);
+ 
+ 		tx_count = rate->count;
++	} else if (is_mt7626(&dev->mt76) && !beacon && (mt7626_data & 2)) {
++		txwi[2] |= cpu_to_le32(MT_TXD2_FIX_RATE | MT_TXD2_BA_DISABLE);
++		txwi[6] |= cpu_to_le32(MT_TXD6_FIXED_BW |
++				       FIELD_PREP(MT_TXD6_TX_RATE,
++						  mt7626_rate));
++		tx_count = 7;
+ 	}
+ 
+ 	if (!ieee80211_is_beacon(fc)) {
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/main.c b/drivers/net/wireless/mediatek/mt76/mt7615/main.c
+index 9a3f75106..b318d15da 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/main.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/main.c
+@@ -688,6 +688,13 @@ int mt7615_mac_sta_add(struct mt76_dev *mdev, struct ieee80211_vif *vif,
+ 	mt7615_mac_wtbl_update(dev, idx,
+ 			       MT_WTBL_UPDATE_ADM_COUNT_CLEAR);
+ 	err = mt7615_mcu_sta_add(&dev->phy, vif, sta, true);
++	/* The MT7626 firmware leaves the normal queues of a new entry disabled:
++	 * frames for it are taken from the ring and never sent. Only the ALTX
++	 * queue ignores that. PROVEN on an Archer A8 v1.6.
++	 */
++	if (!err && is_mt7626(&dev->mt76))
++		mt76_clear(dev, MT7626_PLE_DIS_STA_MAP(idx >> 5),
++			   BIT(idx & 31));
+ 	mt7626_step(dev, "band %d: %s as entry %d: %d\n", mvif->mt76.band_idx,
+ 		    vif->type == NL80211_IFTYPE_STATION ? "access point" :
+ 		    "station", idx, err);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/regs.h b/drivers/net/wireless/mediatek/mt76/mt7615/regs.h
+index 6de84eacd..4fa5cad46 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/regs.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/regs.h
+@@ -175,6 +175,11 @@ enum mt7615_reg_base {
+ #define MT_PLE_FL_Q2_CTRL		MT_PLE(0x1b8)
+ #define MT_PLE_FL_Q3_CTRL		MT_PLE(0x1bc)
+ 
++/* one bit per station entry: set = the normal queues of this entry hold their
++ * frames. Seen on MT7626 only.
++ */
++#define MT7626_PLE_DIS_STA_MAP(n)	MT_PLE(0x260 + ((n) << 2))
++
+ #define MT_PLE_AC_QEMPTY(ac, n)		MT_PLE(0x300 + 0x10 * (ac) + \
+ 					       ((n) << 2))
+ 
+-- 
+2.43.0
+

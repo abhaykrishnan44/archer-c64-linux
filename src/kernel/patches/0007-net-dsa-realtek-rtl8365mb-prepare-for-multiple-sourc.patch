@@ -1,0 +1,69 @@
+From 04eb374fd29b3cfee04c06fefba5475f1527073b Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Alvin=20=C5=A0ipraga?= <alsi@bang-olufsen.dk>
+Date: Sat, 6 Jun 2026 05:29:28 -0300
+Subject: [PATCH] net: dsa: realtek: rtl8365mb: prepare for multiple source
+ files
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Rename rtl8365mb.c to rtl8365mb_main.c in preparation for subsequent
+commits which add additional source files to the driver.
+
+The trailing backslash in the Makefile is deliberate. It allows for new
+files to be added without clobbering git history.
+
+Signed-off-by: Alvin Šipraga <alsi@bang-olufsen.dk>
+Reviewed-by: Linus Walleij <linusw@kernel.org>
+Reviewed-by: Mieczyslaw Nalewaj <namiltd@yahoo.com>
+Co-developed-by: Luiz Angelo Daros de Luca <luizluca@gmail.com>
+Signed-off-by: Luiz Angelo Daros de Luca <luizluca@gmail.com>
+Link: https://patch.msgid.link/20260606-realtek_forward-v13-4-b9e409687cbe@gmail.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+---
+ drivers/net/dsa/realtek/Makefile                   |  2 ++
+ .../dsa/realtek/{rtl8365mb.c => rtl8365mb_main.c}  | 14 --------------
+ 2 files changed, 2 insertions(+), 14 deletions(-)
+ rename drivers/net/dsa/realtek/{rtl8365mb.c => rtl8365mb_main.c} (99%)
+
+diff --git a/drivers/net/dsa/realtek/Makefile b/drivers/net/dsa/realtek/Makefile
+index 17367bcba..a1486e7ed 100644
+--- a/drivers/net/dsa/realtek/Makefile
++++ b/drivers/net/dsa/realtek/Makefile
+@@ -16,3 +16,5 @@ ifdef CONFIG_NET_DSA_REALTEK_RTL8366RB_LEDS
+ rtl8366-objs 				+= rtl8366rb-leds.o
+ endif
+ obj-$(CONFIG_NET_DSA_REALTEK_RTL8365MB) += rtl8365mb.o
++rtl8365mb-objs := rtl8365mb_main.o \
++# end of rtl8365mb-objs
+diff --git a/drivers/net/dsa/realtek/rtl8365mb.c b/drivers/net/dsa/realtek/rtl8365mb_main.c
+similarity index 99%
+rename from drivers/net/dsa/realtek/rtl8365mb.c
+rename to drivers/net/dsa/realtek/rtl8365mb_main.c
+index 49433f404..8b54d08b1 100644
+--- a/drivers/net/dsa/realtek/rtl8365mb.c
++++ b/drivers/net/dsa/realtek/rtl8365mb_main.c
+@@ -558,20 +558,6 @@ static const struct rtl8365mb_chip_info rtl8365mb_chip_infos[] = {
+ 		.jam_table = rtl8365mb_init_jam_8365mb_vc,
+ 		.jam_size = ARRAY_SIZE(rtl8365mb_init_jam_8365mb_vc),
+ 	},
+-	{
+-		.name = "RTL8367SB",
+-		.chip_id = 0x6367,
+-		.chip_ver = 0x0010,
+-		.extints = {
+-			{ 6, 1, PHY_INTF(MII) | PHY_INTF(TMII) |
+-				PHY_INTF(RMII) | PHY_INTF(RGMII) |
+-				PHY_INTF(SGMII) | PHY_INTF(HSGMII) },
+-			{ 7, 2, PHY_INTF(MII) | PHY_INTF(TMII) |
+-				PHY_INTF(RMII) | PHY_INTF(RGMII) },
+-		},
+-		.jam_table = rtl8365mb_init_jam_8365mb_vc,
+-		.jam_size = ARRAY_SIZE(rtl8365mb_init_jam_8365mb_vc),
+-	},
+ 	{
+ 		.name = "RTL8367RB-VB",
+ 		.chip_id = 0x6367,
+-- 
+2.43.0
+

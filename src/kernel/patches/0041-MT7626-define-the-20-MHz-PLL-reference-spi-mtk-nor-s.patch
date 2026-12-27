@@ -1,0 +1,53 @@
+From 4480bb2df0d76408f717b16de582f8438958c2ec Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sat, 26 Dec 2026 07:13:29 +0000
+Subject: [PATCH] MT7626: define the 20 MHz PLL reference; spi: mtk-nor:
+ survive an unknown clock rate
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/mediatek/mt7626.dtsi | 10 ++++++++++
+ drivers/spi/spi-mtk-nor.c              |  6 ++++++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/arch/arm/boot/dts/mediatek/mt7626.dtsi b/arch/arm/boot/dts/mediatek/mt7626.dtsi
+index 7693ce94a..14c9bcbff 100644
+--- a/arch/arm/boot/dts/mediatek/mt7626.dtsi
++++ b/arch/arm/boot/dts/mediatek/mt7626.dtsi
+@@ -41,6 +41,16 @@ cpu0: cpu@0 {
+ 		};
+ 	};
+ 
++	/* PLL reference; the clock driver looks it up by this name. Without it
++	 * every PLL, and with them the flash clock, counts as 0 Hz.
++	 */
++	clk20m: oscillator-0 {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <20000000>;
++		clock-output-names = "clk20m";
++	};
++
+ 	clk40m: oscillator-1 {
+ 		compatible = "fixed-clock";
+ 		#clock-cells = <0>;
+diff --git a/drivers/spi/spi-mtk-nor.c b/drivers/spi/spi-mtk-nor.c
+index e247bb6c4..8d0b49517 100644
+--- a/drivers/spi/spi-mtk-nor.c
++++ b/drivers/spi/spi-mtk-nor.c
+@@ -960,6 +960,12 @@ static int mtk_nor_probe(struct platform_device *pdev)
+ 		return ret;
+ 
+ 	sp->spi_freq = clk_get_rate(sp->spi_clk);
++	if (sp->spi_freq < 1000000) {
++		/* only used for time limits, but CLK_TO_US() divides by the MHz */
++		dev_warn(&pdev->dev, "flash clock reads %u Hz, assuming 10 MHz\n",
++			 sp->spi_freq);
++		sp->spi_freq = 10000000;
++	}
+ 
+ 	mtk_nor_init(sp);
+ 
+-- 
+2.43.0
+

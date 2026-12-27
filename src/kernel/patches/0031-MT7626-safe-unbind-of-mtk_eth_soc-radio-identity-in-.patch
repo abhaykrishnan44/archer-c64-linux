@@ -1,0 +1,96 @@
+From 2bc93a35d38813b70dc97c8f541220712ae1f875 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 18:39:02 +0000
+Subject: [PATCH] MT7626: safe unbind of mtk_eth_soc; radio identity in the A8
+ helper
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/ethernet/mediatek/mtk_eth_soc.c |  5 ++-
+ drivers/soc/mediatek/a8_bringup.c           | 46 ++++++++++++++++++++-
+ 2 files changed, 48 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/ethernet/mediatek/mtk_eth_soc.c b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+index 2edf6f551..a2d058c02 100644
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -5225,7 +5225,10 @@ static void mtk_remove(struct platform_device *pdev)
+ 	for (i = 0; i < MTK_MAX_DEVS; i++) {
+ 		if (!eth->netdev[i])
+ 			continue;
+-		mtk_stop(eth->netdev[i]);
++		/* not mtk_stop(): it needs RTNL and must run only once */
++		rtnl_lock();
++		dev_close(eth->netdev[i]);
++		rtnl_unlock();
+ 		mac = netdev_priv(eth->netdev[i]);
+ 		phylink_disconnect_phy(mac->phylink);
+ 	}
+diff --git a/drivers/soc/mediatek/a8_bringup.c b/drivers/soc/mediatek/a8_bringup.c
+index 6a8e0a9a8..e5a068b81 100644
+--- a/drivers/soc/mediatek/a8_bringup.c
++++ b/drivers/soc/mediatek/a8_bringup.c
+@@ -263,8 +263,9 @@ static DEVICE_ATTR_WO(replay);
+  * according to the drivers; counters that clear on read are left out.
+  */
+ static const struct { u32 pa; u16 n; } a8_dump[] = {
+-	{ 0x10000040, 4 }, { 0x10000220, 3 }, { 0x10002008, 6 },
+-	{ 0x100062e0, 1 }, { 0x1000660c, 2 }, { 0x10209200, 12 },
++	{ 0x10000040, 4 }, { 0x10000220, 8 }, { 0x10000370, 1 },
++	{ 0x10002008, 6 }, { 0x10006000, 1 }, { 0x100062e0, 3 },
++	{ 0x10006608, 3 }, { 0x10212018, 1 }, { 0x10209200, 12 },
+ 	{ 0x10209300, 28 }, { 0x10210000, 1 }, { 0x10210040, 24 },
+ 	{ 0x10212000, 1 }, { 0x1021200c, 1 }, { 0x10217000, 1 },
+ 	{ 0x10217010, 1 }, { 0x10217100, 1 }, { 0x10217110, 1 },
+@@ -297,7 +298,48 @@ static ssize_t regs_show(struct device *dev, struct device_attribute *attr, char
+ }
+ static DEVICE_ATTR_ADMIN_RO(regs);
+ 
++/* Radio identity, from docs/wifi.md. Reading an unpowered block can hang the
++ * router, so every power, protection and reset bit has to be right first.
++ */
++static ssize_t radio_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	static const struct { u32 pa, mask, val; } need[] = {
++		{ 0x10000220, 0x00008104, 0 }, { 0x10000228, 0x00008104, 0 },
++		{ 0x10000230, 0x00000007, 0 }, { 0x10000238, 0x00000007, 0 },
++		{ 0x10000370, 0x00000fff, 0x40 }, { 0x10006000, 1, 1 },
++		{ 0x10006608, 0x20800000, 0x20800000 },
++		{ 0x1000660c, 0x07000000, 0x07000000 },
++		{ 0x10006610, 0x07000000, 0x07000000 },
++		{ 0x10212018, 0x00001200, 0x00001000 },
++	};
++	static const u32 ids[] = { 0x18002000, 0x18002004, 0x180b1010, 0x180b101c,
++				   0x18002008, 0x18002600, 0x18004208 };
++	int i, n = 0, bad = 0;
++	void __iomem *p;
++	u32 v;
++
++	for (i = 0; i < ARRAY_SIZE(need) + ARRAY_SIZE(ids); i++) {
++		bool id = i >= ARRAY_SIZE(need);
++		u32 pa = id ? ids[i - ARRAY_SIZE(need)] : need[i].pa;
++
++		if (id && bad)
++			return n + sysfs_emit_at(buf, n, "radio not powered as expected: its registers were not read\n");
++		p = ioremap(pa, 4);
++		if (!p)
++			return -ENOMEM;
++		v = readl(p);
++		iounmap(p);
++		if (!id && (v & need[i].mask) != need[i].val)
++			bad++;
++		n += sysfs_emit_at(buf, n, "%08x: %08x%s\n", pa, v, id ? "" :
++				   (v & need[i].mask) == need[i].val ? " as expected" : " DIFFERS");
++	}
++	return n;
++}
++static DEVICE_ATTR_ADMIN_RO(radio);
++
+ static struct attribute *a8_attrs[] = {
++	&dev_attr_radio.attr,
+ 	&dev_attr_regs.attr, &dev_attr_replay.attr, NULL
+ };
+ ATTRIBUTE_GROUPS(a8);
+-- 
+2.43.0
+

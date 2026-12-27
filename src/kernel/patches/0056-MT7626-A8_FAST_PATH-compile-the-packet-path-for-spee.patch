@@ -1,0 +1,342 @@
+From 08d09627ce6294315d677c1f959b6e1f6a332fcb Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sat, 26 Dec 2026 17:21:25 +0000
+Subject: [PATCH 56/56] MT7626: A8_FAST_PATH: compile the packet path for
+ speed, read receive descriptors in one burst
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm/mm/Makefile                          |  6 ++++
+ drivers/net/ethernet/mediatek/Makefile        |  5 ++++
+ drivers/net/wireless/mediatek/mt76/Makefile   | 11 ++++++++
+ drivers/net/wireless/mediatek/mt76/dma.c      | 28 +++++++++++++++++--
+ .../wireless/mediatek/mt76/mt7615/Makefile    |  8 ++++++
+ drivers/soc/mediatek/Kconfig                  |  7 +++++
+ kernel/locking/Makefile                       |  5 ++++
+ mm/Makefile                                   |  6 ++++
+ net/bridge/Makefile                           |  8 ++++++
+ net/core/Makefile                             | 13 +++++++++
+ net/dsa/Makefile                              |  7 +++++
+ net/ethernet/Makefile                         |  5 ++++
+ net/ipv4/Makefile                             | 10 +++++++
+ net/ipv6/Makefile                             |  6 ++++
+ net/mac80211/Makefile                         |  9 ++++++
+ net/netfilter/Makefile                        |  8 ++++++
+ net/sched/Makefile                            |  6 ++++
+ 17 files changed, 146 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/mm/Makefile b/arch/arm/mm/Makefile
+index a195cd1d3..e8da22ada 100644
+--- a/arch/arm/mm/Makefile
++++ b/arch/arm/mm/Makefile
+@@ -102,3 +102,9 @@ obj-$(CONFIG_CACHE_UNIPHIER)	+= cache-uniphier.o
+ 
+ KASAN_SANITIZE_kasan_init.o	:= n
+ obj-$(CONFIG_KASAN)		+= kasan_init.o
++
++# Archer A8: the packet path is compiled for speed, the rest for size
++ifdef CONFIG_A8_FAST_PATH
++CFLAGS_dma-mapping.o += -O2
++CFLAGS_flush.o += -O2
++endif
+diff --git a/drivers/net/ethernet/mediatek/Makefile b/drivers/net/ethernet/mediatek/Makefile
+index 3bea722b2..281578168 100644
+--- a/drivers/net/ethernet/mediatek/Makefile
++++ b/drivers/net/ethernet/mediatek/Makefile
+@@ -14,3 +14,8 @@ obj-$(CONFIG_NET_MEDIATEK_STAR_EMAC) += mtk_star_emac.o
+ 
+ obj-$(CONFIG_C80_RAM_ETH) += c80-ram-eth.o
+ c80-ram-eth-y := c80_ram_eth.o c80_ram_mdio.o
++
++# Archer A8: the packet path is compiled for speed, the rest for size
++ifdef CONFIG_A8_FAST_PATH
++CFLAGS_mtk_eth_soc.o += -O2
++endif
+diff --git a/drivers/net/wireless/mediatek/mt76/Makefile b/drivers/net/wireless/mediatek/mt76/Makefile
+index f7f2d9a8a..705a42165 100644
+--- a/drivers/net/wireless/mediatek/mt76/Makefile
++++ b/drivers/net/wireless/mediatek/mt76/Makefile
+@@ -45,3 +45,14 @@ obj-$(CONFIG_MT7915E) += mt7915/
+ obj-$(CONFIG_MT7921_COMMON) += mt7921/
+ obj-$(CONFIG_MT7996E) += mt7996/
+ obj-$(CONFIG_MT7925_COMMON) += mt7925/
++
++# Archer A8: the packet path is compiled for speed, the rest for size
++ifdef CONFIG_A8_FAST_PATH
++CFLAGS_dma.o += -O2
++CFLAGS_mac80211.o += -O2
++CFLAGS_agg-rx.o += -O2
++CFLAGS_tx.o += -O2
++CFLAGS_util.o += -O2
++CFLAGS_mmio.o += -O2
++CFLAGS_mt76_connac_mac.o += -O2
++endif
+diff --git a/drivers/net/wireless/mediatek/mt76/dma.c b/drivers/net/wireless/mediatek/mt76/dma.c
+index e02741c58..b99d515a5 100644
+--- a/drivers/net/wireless/mediatek/mt76/dma.c
++++ b/drivers/net/wireless/mediatek/mt76/dma.c
+@@ -418,6 +418,21 @@ mt76_dma_tx_cleanup(struct mt76_dev *dev, struct mt76_queue *q, bool flush)
+ 		wake_up(&dev->tx_wait);
+ }
+ 
++#ifdef CONFIG_A8_FAST_PATH
++static inline void mt76_desc_burst(struct mt76_desc *to, struct mt76_desc *from)
++{
++	register u32 a asm("r4"), b asm("r5"), c asm("r6"), d asm("r8");
++
++	BUILD_BUG_ON(sizeof(*to) != 16);
++	asm volatile("ldmia %4, {%0, %1, %2, %3}"
++		     : "=r"(a), "=r"(b), "=r"(c), "=r"(d) : "r"(from) : "memory");
++	((u32 *)to)[0] = a;
++	((u32 *)to)[1] = b;
++	((u32 *)to)[2] = c;
++	((u32 *)to)[3] = d;
++}
++#endif
++
+ static void *
+ mt76_dma_get_buf(struct mt76_dev *dev, struct mt76_queue *q, int idx,
+ 		 int *len, u32 *info, bool *more, bool *drop)
+@@ -425,7 +440,15 @@ mt76_dma_get_buf(struct mt76_dev *dev, struct mt76_queue *q, int idx,
+ 	struct mt76_queue_entry *e = &q->entry[idx];
+ 	struct mt76_desc *desc = &q->desc[idx];
+ 	u32 ctrl, desc_info, buf1;
++	int sync_len = SKB_WITH_OVERHEAD(q->buf_size);
+ 	void *buf = e->buf;
++#ifdef CONFIG_A8_FAST_PATH
++	struct mt76_desc copy;
++
++	/* descriptors are uncached: one burst instead of a slow read each */
++	mt76_desc_burst(&copy, desc);
++	desc = &copy;
++#endif
+ 
+ 	if (mt76_queue_is_wed_rro_ind(q))
+ 		goto done;
+@@ -434,6 +457,8 @@ mt76_dma_get_buf(struct mt76_dev *dev, struct mt76_queue *q, int idx,
+ 	if (len) {
+ 		*len = FIELD_GET(MT_DMA_CTL_SD_LEN0, ctrl);
+ 		*more = !(ctrl & MT_DMA_CTL_LAST_SEC0);
++		if (IS_ENABLED(CONFIG_A8_FAST_PATH))
++			sync_len = min(sync_len, *len + q->buf_offset);
+ 	}
+ 
+ 	desc_info = le32_to_cpu(desc->info);
+@@ -467,8 +492,7 @@ mt76_dma_get_buf(struct mt76_dev *dev, struct mt76_queue *q, int idx,
+ 			*drop |= !!(buf1 & MT_DMA_CTL_WO_DROP);
+ #endif
+ 	} else {
+-		dma_sync_single_for_cpu(dev->dma_dev, e->dma_addr[0],
+-				SKB_WITH_OVERHEAD(q->buf_size),
++		dma_sync_single_for_cpu(dev->dma_dev, e->dma_addr[0], sync_len,
+ 				page_pool_get_dma_dir(q->page_pool));
+ 	}
+ 
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/Makefile b/drivers/net/wireless/mediatek/mt76/mt7615/Makefile
+index 9f6fe3c22..4e8b67529 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/Makefile
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/Makefile
+@@ -20,3 +20,11 @@ mt7615e-$(CONFIG_MT7626_WMAC) += mt7626.o
+ mt7663-usb-sdio-common-y := usb_sdio.o
+ mt7663u-y := usb.o usb_mcu.o
+ mt7663s-y := sdio.o sdio_mcu.o
++
++# Archer A8: the packet path is compiled for speed, the rest for size
++ifdef CONFIG_A8_FAST_PATH
++CFLAGS_mac.o += -O2
++CFLAGS_mmio.o += -O2
++CFLAGS_pci_mac.o += -O2
++CFLAGS_dma.o += -O2
++endif
+diff --git a/drivers/soc/mediatek/Kconfig b/drivers/soc/mediatek/Kconfig
+index 4cd26c13a..17a512115 100644
+--- a/drivers/soc/mediatek/Kconfig
++++ b/drivers/soc/mediatek/Kconfig
+@@ -93,6 +93,13 @@ config A8_BRINGUP
+ 	  Register dumps in sysfs and a replay of the U-Boot Ethernet start-up,
+ 	  for the backup image of a router without a serial console.
+ 
++config A8_FAST_PATH
++	bool "Compile the packet path for speed"
++	depends on MACH_MT7626 && CC_OPTIMIZE_FOR_SIZE
++	help
++	  Builds the files that every forwarded packet goes through with -O2
++	  while the rest of the kernel stays compiled for size.
++
+ config A8_RAMLOG
+ 	bool "TP-Link Archer A8 console in RAM that survives a warm restart"
+ 	depends on MACH_MT7626 && FIX_EARLYCON_MEM
+diff --git a/kernel/locking/Makefile b/kernel/locking/Makefile
+index 0db4093d1..db273a40b 100644
+--- a/kernel/locking/Makefile
++++ b/kernel/locking/Makefile
+@@ -32,3 +32,8 @@ obj-$(CONFIG_QUEUED_RWLOCKS) += qrwlock.o
+ obj-$(CONFIG_LOCK_TORTURE_TEST) += locktorture.o
+ obj-$(CONFIG_WW_MUTEX_SELFTEST) += test-ww_mutex.o
+ obj-$(CONFIG_LOCK_EVENT_COUNTS) += lock_events.o
++
++# Archer A8: the packet path is compiled for speed, the rest for size
++ifdef CONFIG_A8_FAST_PATH
++CFLAGS_spinlock.o += -O2
++endif
+diff --git a/mm/Makefile b/mm/Makefile
+index 3455c3f48..e40c52842 100644
+--- a/mm/Makefile
++++ b/mm/Makefile
+@@ -145,3 +145,9 @@ obj-$(CONFIG_GENERIC_IOREMAP) += ioremap.o
+ obj-$(CONFIG_SHRINKER_DEBUG) += shrinker_debug.o
+ obj-$(CONFIG_EXECMEM) += execmem.o
+ obj-$(CONFIG_TMPFS_QUOTA) += shmem_quota.o
++
++# Archer A8: the packet path is compiled for speed, the rest for size
++ifdef CONFIG_A8_FAST_PATH
++CFLAGS_slub.o += -O2
++CFLAGS_page_frag_cache.o += -O2
++endif
+diff --git a/net/bridge/Makefile b/net/bridge/Makefile
+index 24bd1c0a9..9696d5f0f 100644
+--- a/net/bridge/Makefile
++++ b/net/bridge/Makefile
+@@ -29,3 +29,11 @@ obj-$(CONFIG_NETFILTER) += netfilter/
+ bridge-$(CONFIG_BRIDGE_MRP)	+= br_mrp_switchdev.o br_mrp.o br_mrp_netlink.o
+ 
+ bridge-$(CONFIG_BRIDGE_CFM)	+= br_cfm.o br_cfm_netlink.o
++
++# Archer A8: the packet path is compiled for speed, the rest for size
++ifdef CONFIG_A8_FAST_PATH
++CFLAGS_br_input.o += -O2
++CFLAGS_br_forward.o += -O2
++CFLAGS_br_fdb.o += -O2
++CFLAGS_br_device.o += -O2
++endif
+diff --git a/net/core/Makefile b/net/core/Makefile
+index c3ebbaf9c..ae36e2443 100644
+--- a/net/core/Makefile
++++ b/net/core/Makefile
+@@ -45,3 +45,16 @@ obj-$(CONFIG_BPF_SYSCALL) += bpf_sk_storage.o
+ obj-$(CONFIG_OF)	+= of_net.o
+ obj-$(CONFIG_NET_TEST) += net_test.o
+ obj-$(CONFIG_NET_DEVMEM) += devmem.o
++
++# Archer A8: the packet path is compiled for speed, the rest for size
++ifdef CONFIG_A8_FAST_PATH
++CFLAGS_dev.o += -O2
++CFLAGS_gro.o += -O2
++CFLAGS_gso.o += -O2
++CFLAGS_skbuff.o += -O2
++CFLAGS_page_pool.o += -O2
++CFLAGS_filter.o += -O2
++CFLAGS_gro_cells.o += -O2
++CFLAGS_flow_dissector.o += -O2
++CFLAGS_netmem_priv.o += -O2
++endif
+diff --git a/net/dsa/Makefile b/net/dsa/Makefile
+index 555c07cfe..4f5cbe6d3 100644
+--- a/net/dsa/Makefile
++++ b/net/dsa/Makefile
+@@ -42,3 +42,10 @@ obj-$(CONFIG_NET_DSA_TAG_XRS700X) += tag_xrs700x.o
+ 
+ # for tracing framework to find trace.h
+ CFLAGS_trace.o := -I$(src)
++
++# Archer A8: the packet path is compiled for speed, the rest for size
++ifdef CONFIG_A8_FAST_PATH
++CFLAGS_tag.o += -O2
++CFLAGS_tag_rtl8_4.o += -O2
++CFLAGS_user.o += -O2
++endif
+diff --git a/net/ethernet/Makefile b/net/ethernet/Makefile
+index e03eff94e..5f01eb949 100644
+--- a/net/ethernet/Makefile
++++ b/net/ethernet/Makefile
+@@ -4,3 +4,8 @@
+ #
+ 
+ obj-y					+= eth.o
++
++# Archer A8: the packet path is compiled for speed, the rest for size
++ifdef CONFIG_A8_FAST_PATH
++CFLAGS_eth.o += -O2
++endif
+diff --git a/net/ipv4/Makefile b/net/ipv4/Makefile
+index ec36d2ec0..d83c85634 100644
+--- a/net/ipv4/Makefile
++++ b/net/ipv4/Makefile
+@@ -72,3 +72,13 @@ obj-$(CONFIG_TCP_AO) += tcp_ao.o
+ ifeq ($(CONFIG_BPF_JIT),y)
+ obj-$(CONFIG_BPF_SYSCALL) += bpf_tcp_ca.o
+ endif
++
++# Archer A8: the packet path is compiled for speed, the rest for size
++ifdef CONFIG_A8_FAST_PATH
++CFLAGS_tcp_offload.o += -O2
++CFLAGS_af_inet.o += -O2
++CFLAGS_udp_offload.o += -O2
++CFLAGS_inet_hashtables.o += -O2
++CFLAGS_route.o += -O2
++CFLAGS_ip_output.o += -O2
++endif
+diff --git a/net/ipv6/Makefile b/net/ipv6/Makefile
+index d283c59df..ddf587942 100644
+--- a/net/ipv6/Makefile
++++ b/net/ipv6/Makefile
+@@ -54,3 +54,9 @@ obj-$(CONFIG_NET_UDP_TUNNEL) += ip6_udp_tunnel.o
+ obj-y += mcast_snoop.o
+ obj-$(CONFIG_TCP_AO) += tcp_ao.o
+ endif
++
++# Archer A8: the packet path is compiled for speed, the rest for size
++ifdef CONFIG_A8_FAST_PATH
++CFLAGS_tcpv6_offload.o += -O2
++CFLAGS_ip6_offload.o += -O2
++endif
+diff --git a/net/mac80211/Makefile b/net/mac80211/Makefile
+index a33884967..186ca243f 100644
+--- a/net/mac80211/Makefile
++++ b/net/mac80211/Makefile
+@@ -70,3 +70,12 @@ obj-y += tests/
+ mac80211-y += wbrf.o
+ 
+ ccflags-y += -DDEBUG
++
++# Archer A8: the packet path is compiled for speed, the rest for size
++ifdef CONFIG_A8_FAST_PATH
++CFLAGS_rx.o += -O2
++CFLAGS_tx.o += -O2
++CFLAGS_iface.o += -O2
++CFLAGS_status.o += -O2
++CFLAGS_sta_info.o += -O2
++endif
+diff --git a/net/netfilter/Makefile b/net/netfilter/Makefile
+index f0aa4d7ef..9795da365 100644
+--- a/net/netfilter/Makefile
++++ b/net/netfilter/Makefile
+@@ -240,3 +240,11 @@ obj-$(CONFIG_IP_VS) += ipvs/
+ 
+ # lwtunnel
+ obj-$(CONFIG_LWTUNNEL) += nf_hooks_lwtunnel.o
++
++# Archer A8: the packet path is compiled for speed, the rest for size
++ifdef CONFIG_A8_FAST_PATH
++CFLAGS_nf_flow_table_ip.o += -O2
++CFLAGS_nf_flow_table_core.o += -O2
++CFLAGS_nf_flow_table_inet.o += -O2
++CFLAGS_core.o += -O2
++endif
+diff --git a/net/sched/Makefile b/net/sched/Makefile
+index 82c3f78ca..ae1c1c3dd 100644
+--- a/net/sched/Makefile
++++ b/net/sched/Makefile
+@@ -81,3 +81,9 @@ obj-$(CONFIG_NET_EMATCH_TEXT)	+= em_text.o
+ obj-$(CONFIG_NET_EMATCH_CANID)	+= em_canid.o
+ obj-$(CONFIG_NET_EMATCH_IPSET)	+= em_ipset.o
+ obj-$(CONFIG_NET_EMATCH_IPT)	+= em_ipt.o
++
++# Archer A8: the packet path is compiled for speed, the rest for size
++ifdef CONFIG_A8_FAST_PATH
++CFLAGS_sch_generic.o += -O2
++CFLAGS_sch_fq_codel.o += -O2
++endif
+-- 
+2.43.0
+

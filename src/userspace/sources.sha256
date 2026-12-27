@@ -1,0 +1,13 @@
+34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2  busybox-1.38.0.tar.bz2 https://busybox.net/downloads/busybox-1.38.0.tar.bz2
+0c00d4e5c97c8306e5fb932b348b34269c9c29a0e7df0e8e82958b407092bc19  dnsmasq-2.93.tar.xz https://thekelleys.org.uk/dnsmasq/dnsmasq-2.93.tar.xz
+931b8ed5e8f5493951af656bf0e52164e7cc49a073f8942fabb580472680ad36  dropbear-2026.95.tar.bz2 https://matt.ucc.asn.au/dropbear/releases/dropbear-2026.95.tar.bz2
+f5288647328d761c618929a5b3f012ab534bbaaff597975f4f53332126e31f44  hostapd-2.12.2.tar.gz https://w1.fi/releases/hostapd-2.12.2.tar.gz
+a3f0456006b72352f0ccc9a653eb2428a03bc3ff3c6987a858b0c060ac19b181  libnl-tiny-40493a65.tar.gz https://github.com/openwrt/libnl-tiny/archive/40493a655d8caa2ccf5206dde1e733abe2920432.tar.gz
+8cc9bc341a66249016db9bd70e9142d8d0aef9945973744b1ac05dbc55d8ee66  monocypher-4.0.3.tar.gz https://monocypher.org/download/monocypher-4.0.3.tar.gz
+d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a  musl-1.2.6.tar.gz https://musl.libc.org/releases/musl-1.2.6.tar.gz
+530fe4d1ab8e46cfbdfe1b32ccb9828d9fc5f48672d37bd7172ed15091980ceb  odhcp6c-3f071959.tar.gz https://github.com/openwrt/odhcp6c/archive/3f071959ee2f03c5182ff84f35ae4f9a9843d74d.tar.gz
+0ebbcfef906d16cfbb9cbdd19c0d92aa3df2fd8fdd29731f614c58d16a279aa5  ppp-2.5.5.tar.gz https://download.samba.org/pub/ppp/ppp-2.5.5.tar.gz
+e22c032dd03c637f27907b56284d5f17cd3d811ec149fe25cefc6909179a56a2  wolfssl-5.9.6.tar.gz https://github.com/wolfSSL/wolfssl/archive/refs/tags/v5.9.6-stable.tar.gz
+69355cba5418b1beefbb0ab1dee8516ad863b19abab942b22535b6cd113012c5  wpa_supplicant-2.12.2.tar.gz https://w1.fi/releases/wpa_supplicant-2.12.2.tar.gz
+1dcece6bfaea4a7c062893d4bc76e4ed7cdecd62553358cced6ee0fe82dbeb42  wireguard-tools-test.tar.xz https://deb.debian.org/debian/pool/main/w/wireguard/wireguard_1.0.20260223.orig.tar.xz (TEST ONLY)
+b22e0901227b820cd1c280abe681a15b773a5103a5e10dc442e94ebb34cbf58d  wireless-regdb-2026.09.03.tar.xz https://deb.debian.org/debian/pool/main/w/wireless-regdb/wireless-regdb_2026.09.03.orig.tar.xz

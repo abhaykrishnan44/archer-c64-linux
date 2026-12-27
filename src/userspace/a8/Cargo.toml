@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[package]
+name = "a8"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+description = "Archer A8 router core: init, supervisor, network, firewall, DNS-over-TLS, web admin"
+# No third-party crates on purpose.
+
+[features]
+default = []
+tls = []        # link wolfSSL (the router build); host tests build without it
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = false		# build.sh strips, after keeping a copy for checkfp.sh
+debug = false
+overflow-checks = true

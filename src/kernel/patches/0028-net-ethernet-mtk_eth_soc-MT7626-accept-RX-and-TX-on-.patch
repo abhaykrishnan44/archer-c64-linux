@@ -1,0 +1,78 @@
+From ee09f984c41130693912745bda1ec5a136aa5159 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 18:22:32 +0000
+Subject: [PATCH] net: ethernet: mtk_eth_soc: MT7626: accept RX and TX on any
+ interrupt line
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/ethernet/mediatek/mtk_eth_soc.c | 26 +++++++++++++++++++++
+ drivers/net/ethernet/mediatek/mtk_eth_soc.h |  1 +
+ 2 files changed, 27 insertions(+)
+
+diff --git a/drivers/net/ethernet/mediatek/mtk_eth_soc.c b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+index 943b3388f..e0af5ee71 100644
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -3279,6 +3279,26 @@ static irqreturn_t mtk_handle_irq_tx(int irq, void *_eth)
+ 	return IRQ_HANDLED;
+ }
+ 
++/* MT7626: the one interrupt seen on hardware is FE line 0 with the grouping
++ * registers left at 0; MediaTek's kernels use lines 1 and 2. Serve RX and TX
++ * from all three, and disown anything else so that a stuck line gets disabled.
++ */
++static irqreturn_t mtk_handle_irq_any(int irq, void *_eth)
++{
++	struct mtk_eth *eth = _eth;
++	const struct mtk_reg_map *reg_map = eth->soc->reg_map;
++	irqreturn_t ret = IRQ_NONE;
++
++	if (mtk_r32(eth, reg_map->pdma.irq_mask) &
++	    mtk_r32(eth, reg_map->pdma.irq_status) & eth->soc->rx.irq_done_mask)
++		ret = mtk_handle_irq_rx(irq, _eth);
++	if (mtk_r32(eth, reg_map->tx_irq_mask) &
++	    mtk_r32(eth, reg_map->tx_irq_status) & MTK_TX_DONE_INT)
++		ret = mtk_handle_irq_tx(irq, _eth);
++
++	return ret;
++}
++
+ static irqreturn_t mtk_handle_irq(int irq, void *_eth)
+ {
+ 	struct mtk_eth *eth = _eth;
+@@ -5085,6 +5105,11 @@ static int mtk_probe(struct platform_device *pdev)
+ 		err = devm_request_irq(eth->dev, eth->irq[MTK_FE_IRQ_SHARED],
+ 				       mtk_handle_irq, 0,
+ 				       dev_name(eth->dev), eth);
++	} else if (eth->soc->any_irq) {
++		for (i = 0, err = 0; i < MTK_FE_IRQ_NUM && !err; i++)
++			err = devm_request_irq(eth->dev, eth->irq[i],
++					       mtk_handle_irq_any, 0,
++					       dev_name(eth->dev), eth);
+ 	} else {
+ 		err = devm_request_irq(eth->dev, eth->irq[MTK_FE_IRQ_TX],
+ 				       mtk_handle_irq_tx, 0,
+@@ -5333,6 +5358,7 @@ static const struct mtk_soc_data mt7623_data = {
+ static const struct mtk_soc_data mt7626_data = {
+ 	.reg_map = &mtk_reg_map,
+ 	.ana_rgc3 = 0x128,
++	.any_irq = true,
+ 	.caps = MT7629_CAPS,
+ 	.hw_features = MTK_HW_FEATURES,
+ 	.required_clks = MT7629_CLKS_BITMAP,
+diff --git a/drivers/net/ethernet/mediatek/mtk_eth_soc.h b/drivers/net/ethernet/mediatek/mtk_eth_soc.h
+index 76d60b6a2..104198c99 100644
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.h
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.h
+@@ -1173,6 +1173,7 @@ struct mtk_soc_data {
+ 	u16		foe_entry_size;
+ 	netdev_features_t hw_features;
+ 	bool		has_accounting;
++	bool		any_irq;	/* RX/TX may arrive on any FE line */
+ 	bool		disable_pll_modes;
+ 	struct {
+ 		u32	desc_size;
+-- 
+2.43.0
+

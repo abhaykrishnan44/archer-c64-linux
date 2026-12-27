@@ -1,0 +1,45 @@
+From ce3d428e4efd310716760bdd25912b62780e9b2d Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sat, 26 Dec 2026 17:21:24 +0000
+Subject: [PATCH 53/56] mt7615: MT7626: let the hardware write 802.3 headers of
+ received frames
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/wireless/mediatek/mt76/mt7615/init.c | 11 ++++++-----
+ 1 file changed, 6 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/init.c b/drivers/net/wireless/mediatek/mt76/mt7615/init.c
+index 05954dab1..2ca2b91df 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/init.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/init.c
+@@ -168,11 +168,13 @@ mt7615_mac_init(struct mt7615_dev *dev)
+ 	mt76_set(dev, MT_WF_RMAC_MIB_TIME0, MT_WF_RMAC_MIB_RXTIME_EN);
+ 	mt76_set(dev, MT_WF_RMAC_MIB_AIRTIME0, MT_WF_RMAC_MIB_RXTIME_EN);
+ 
+-	/* MT7626, VENDOR: its code clears exactly these bits when it does not
+-	 * use header translation; no translation is fine with mac80211.
++	/* MT7626: keep what the firmware has set (A-MSDU de-aggregation is on)
++	 * and let the hardware write 802.3 headers, for stations that ask for
++	 * it. Without that every frame takes the slow path of mac80211.
+ 	 */
+ 	if (is_mt7626(&dev->mt76))
+-		mt76_clear(dev, MT_DMA_DCR0, 0x00ec0000);
++		mt76_rmw(dev, MT_DMA_DCR0, 0x00ec0000,
++			 MT_DMA_DCR0_DAMSDU_EN | MT_DMA_DCR0_RX_HDR_TRANS_EN);
+ 	else
+ 		mt76_wr(dev, MT_DMA_DCR0,
+ 			FIELD_PREP(MT_DMA_DCR0_MAX_RX_LEN, 3072) |
+@@ -444,8 +446,7 @@ mt7615_init_wiphy(struct ieee80211_hw *hw)
+ 	ieee80211_hw_set(hw, SINGLE_SCAN_ON_ALL_BANDS);
+ 	ieee80211_hw_set(hw, TX_STATUS_NO_AMPDU_LEN);
+ 	ieee80211_hw_set(hw, WANT_MONITOR_VIF);
+-	if (!is_mt7626(&phy->dev->mt76))
+-		ieee80211_hw_set(hw, SUPPORTS_RX_DECAP_OFFLOAD);
++	ieee80211_hw_set(hw, SUPPORTS_RX_DECAP_OFFLOAD);
+ 	ieee80211_hw_set(hw, SUPPORTS_VHT_EXT_NSS_BW);
+ 
+ 	if (is_mt7615(&phy->dev->mt76))
+-- 
+2.43.0
+

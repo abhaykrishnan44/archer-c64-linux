@@ -1,0 +1,167 @@
+From 23411954ff1b401224122364fe0fa83aa99e68be Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 18:19:40 +0000
+Subject: [PATCH] MT7626: cold start of Ethernet, as the A8's own U-Boot does
+ it
+
+Build the power domain driver without CONFIG_PM, wait a second after the
+switch reset, force the SGMII mode word known to work, no pause frames,
+and let a port come up when the FDB entry for the CPU cannot be stored.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts | 3 +--
+ arch/arm/boot/dts/mediatek/mt7626.dtsi                   | 2 +-
+ drivers/Makefile                                         | 3 ++-
+ drivers/net/dsa/realtek/realtek.h                        | 3 ++-
+ drivers/net/dsa/realtek/rtl83xx.c                        | 6 ++++++
+ drivers/net/ethernet/mediatek/mtk_eth_soc.c              | 2 ++
+ drivers/net/pcs/pcs-mtk-lynxi.c                          | 9 +++++++++
+ drivers/pmdomain/Makefile                                | 2 +-
+ include/linux/pcs/pcs-mtk-lynxi.h                        | 1 +
+ 9 files changed, 25 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts
+index dd6199562..a0c289dd1 100644
+--- a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts
++++ b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts
+@@ -2,6 +2,7 @@
+ /*
+  * Normal device tree: Linux initialises every block itself. Needed when booting
+  * from flash, where U-Boot never touches the MAC, the SerDes or the switch.
++ * No "pause" on the 2.5G link: U-Boot runs it without, on both ends.
+  */
+ /dts-v1/;
+ 
+@@ -33,7 +34,6 @@ gmac0: mac@0 {
+ 		fixed-link {
+ 			speed = <2500>;
+ 			full-duplex;
+-			pause;
+ 		};
+ 	};
+ 
+@@ -93,7 +93,6 @@ port@6 {
+ 					fixed-link {
+ 						speed = <2500>;
+ 						full-duplex;
+-						pause;
+ 					};
+ 				};
+ 			};
+diff --git a/arch/arm/boot/dts/mediatek/mt7626.dtsi b/arch/arm/boot/dts/mediatek/mt7626.dtsi
+index 73a4f552f..3d6bdb3cc 100644
+--- a/arch/arm/boot/dts/mediatek/mt7626.dtsi
++++ b/arch/arm/boot/dts/mediatek/mt7626.dtsi
+@@ -48,7 +48,7 @@ clk40m: oscillator-1 {
+ 		clock-output-names = "clkxtal";
+ 	};
+ 
+-	timer {
++	timer: timer {
+ 		compatible = "arm,armv7-timer";
+ 		interrupt-parent = <&gic>;
+ 		interrupts = <GIC_PPI 13 (GIC_CPU_MASK_SIMPLE(1) | IRQ_TYPE_LEVEL_HIGH)>,
+diff --git a/drivers/Makefile b/drivers/Makefile
+index 45d1c3e63..78d41d962 100644
+--- a/drivers/Makefile
++++ b/drivers/Makefile
+@@ -44,7 +44,8 @@ obj-$(CONFIG_DMADEVICES)	+= dma/
+ 
+ # SOC specific infrastructure drivers.
+ obj-y				+= soc/
+-obj-$(CONFIG_PM_GENERIC_DOMAINS)	+= pmdomain/
++# not only with PM_GENERIC_DOMAINS: mtk-scpsys must power up ETHSYS without PM too
++obj-y				+= pmdomain/
+ 
+ obj-y				+= virtio/
+ obj-$(CONFIG_VDPA)		+= vdpa/
+diff --git a/drivers/net/dsa/realtek/realtek.h b/drivers/net/dsa/realtek/realtek.h
+index 914a8d6a6..ef428d893 100644
+--- a/drivers/net/dsa/realtek/realtek.h
++++ b/drivers/net/dsa/realtek/realtek.h
+@@ -15,7 +15,8 @@
+ #include <linux/reset.h>
+ 
+ #define REALTEK_HW_STOP_DELAY		25	/* msecs */
+-#define REALTEK_HW_START_DELAY		100	/* msecs */
++/* TP-Link's MT7626 U-Boot waits a full second and calls that essential */
++#define REALTEK_HW_START_DELAY		(IS_ENABLED(CONFIG_MACH_MT7626) ? 1000 : 100)
+ 
+ struct phylink_mac_ops;
+ struct realtek_ops;
+diff --git a/drivers/net/dsa/realtek/rtl83xx.c b/drivers/net/dsa/realtek/rtl83xx.c
+index 774d7e315..2874ff6cd 100644
+--- a/drivers/net/dsa/realtek/rtl83xx.c
++++ b/drivers/net/dsa/realtek/rtl83xx.c
+@@ -582,6 +582,12 @@ int rtl83xx_port_fdb_add(struct dsa_switch *ds, int port,
+ 
+ 	if (ret)
+ 		dev_err(priv->dev, "fdb_add ERROR %pe\n", ERR_PTR(ret));
++
++	/* A standalone port forwards everything to the CPU anyway. Losing the
++	 * entry for its own address is no reason to refuse to bring it up.
++	 */
++	if (ret && db.type == DSA_DB_PORT && dsa_is_cpu_port(ds, port))
++		return 0;
+ 	return ret;
+ }
+ EXPORT_SYMBOL_NS_GPL(rtl83xx_port_fdb_add, REALTEK_DSA);
+diff --git a/drivers/net/ethernet/mediatek/mtk_eth_soc.c b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+index ddc489f04..943b3388f 100644
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -4874,6 +4874,8 @@ static int mtk_sgmii_init(struct mtk_eth *eth)
+ 		flags = 0;
+ 		if (of_property_read_bool(np, "mediatek,pnswap"))
+ 			flags |= MTK_SGMII_FLAG_PN_SWAP;
++		if (of_device_is_compatible(np, "mediatek,mt7626-sgmiisys"))
++			flags |= MTK_SGMII_FLAG_VENDOR_FORCE;
+ 
+ 		of_node_put(np);
+ 
+diff --git a/drivers/net/pcs/pcs-mtk-lynxi.c b/drivers/net/pcs/pcs-mtk-lynxi.c
+index 4f63abe63..db413b284 100644
+--- a/drivers/net/pcs/pcs-mtk-lynxi.c
++++ b/drivers/net/pcs/pcs-mtk-lynxi.c
+@@ -227,6 +227,15 @@ static void mtk_pcs_lynxi_link_up(struct phylink_pcs *pcs,
+ 		if (duplex != DUPLEX_FULL)
+ 			sgm_mode |= SGMII_DUPLEX_HALF;
+ 
++		/* The only forced mode seen working on MT7626 hardware is the
++		 * one its U-Boot writes (0x31120019). Use the same word.
++		 */
++		if (mpcs->flags & MTK_SGMII_FLAG_VENDOR_FORCE) {
++			sgm_mode |= SGMII_DUPLEX_HALF;
++			regmap_set_bits(mpcs->regmap, SGMSYS_SGMII_MODE,
++					SGMII_IF_MODE_SGMII);
++		}
++
+ 		regmap_update_bits(mpcs->regmap, SGMSYS_SGMII_MODE,
+ 				   SGMII_DUPLEX_HALF | SGMII_SPEED_MASK,
+ 				   sgm_mode);
+diff --git a/drivers/pmdomain/Makefile b/drivers/pmdomain/Makefile
+index a68ece2f4..7e21c41ab 100644
+--- a/drivers/pmdomain/Makefile
++++ b/drivers/pmdomain/Makefile
+@@ -16,4 +16,4 @@ obj-y					+= sunxi/
+ obj-y					+= tegra/
+ obj-y					+= ti/
+ obj-y					+= xilinx/
+-obj-y					+= core.o governor.o
++obj-$(CONFIG_PM_GENERIC_DOMAINS)	+= core.o governor.o
+diff --git a/include/linux/pcs/pcs-mtk-lynxi.h b/include/linux/pcs/pcs-mtk-lynxi.h
+index be3b4ab32..3017998b6 100644
+--- a/include/linux/pcs/pcs-mtk-lynxi.h
++++ b/include/linux/pcs/pcs-mtk-lynxi.h
+@@ -6,6 +6,7 @@
+ #include <linux/regmap.h>
+ 
+ #define MTK_SGMII_FLAG_PN_SWAP BIT(0)
++#define MTK_SGMII_FLAG_VENDOR_FORCE BIT(1)
+ struct phylink_pcs *mtk_pcs_lynxi_create(struct device *dev,
+ 					 struct regmap *regmap,
+ 					 u32 ana_rgc3, u32 flags);
+-- 
+2.43.0
+

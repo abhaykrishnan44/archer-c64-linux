@@ -1,0 +1,111 @@
+From ae51075d0b72efbc6d4f9614f7f568431557b42d Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 18:55:42 +0000
+Subject: [PATCH] MT7626: isolate all switch ports before anything else; radio
+ node of the mt76 port
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../mt7626-tplink-archer-a8-v1-backup.dts        |  1 +
+ .../mt7626-tplink-archer-a8-v1-flash.dtsi        |  2 +-
+ .../dts/mediatek/mt7626-tplink-archer-a8-v1.dts  |  8 ++++++++
+ arch/arm/boot/dts/mediatek/mt7626.dtsi           | 16 +++++++---------
+ drivers/net/dsa/realtek/rtl8365mb_main.c         | 10 ++++++++++
+ 5 files changed, 27 insertions(+), 10 deletions(-)
+
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-backup.dts b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-backup.dts
+index 3e8d0ddba..e8a1c53a6 100644
+--- a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-backup.dts
++++ b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-backup.dts
+@@ -10,6 +10,7 @@
+ #include "mt7626-tplink-archer-a8-v1.dts"
+ 
+ /delete-node/ &qspi;
++/delete-node/ &wbsys;
+ 
+ / {
+ 	leds {
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-flash.dtsi b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-flash.dtsi
+index dcb645ea6..16b3444f2 100644
+--- a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-flash.dtsi
++++ b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-flash.dtsi
+@@ -37,7 +37,7 @@ partition@3fe000 {
+ 		read-only;
+ 	};
+ 
+-	partition@3ff000 {
++	radio: partition@3ff000 {
+ 		label = "radio";
+ 		reg = <0x3ff000 0x1000>;
+ 		read-only;
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts
+index a0c289dd1..3646c3b1c 100644
+--- a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts
++++ b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts
+@@ -124,3 +124,11 @@ swphy4: ethernet-phy@4 {
+ 		};
+ 	};
+ };
++
++/* Refuses to start unless the factory boot stage has powered the radio. Its
++ * firmware comes from your own TP-Link download, see docs/wifi.md.
++ */
++&wbsys {
++	mediatek,mtd-eeprom = <&radio 0>;
++	status = "okay";
++};
+diff --git a/arch/arm/boot/dts/mediatek/mt7626.dtsi b/arch/arm/boot/dts/mediatek/mt7626.dtsi
+index 3d6bdb3cc..7693ce94a 100644
+--- a/arch/arm/boot/dts/mediatek/mt7626.dtsi
++++ b/arch/arm/boot/dts/mediatek/mt7626.dtsi
+@@ -175,19 +175,17 @@ qspi: spi@11014000 {
+ 		 * memory are known; the binding is local and up to the driver.
+ 		 */
+ 		wbsys: wifi@18000000 {
+-			compatible = "mediatek,mt7626-wbsys";
+-			reg = <0x18000000 0x100000>;
++			compatible = "mediatek,mt7626-wmac";
++			reg = <0x18000000 0x100000>,
++			      <0x10000000 0x1000>,
++			      <0x10006000 0x1000>,
++			      <0x10210000 0x1000>,
++			      <0x10212000 0x100>;
++			reg-names = "conn", "infracfg", "scpsys", "topckgen", "toprgu";
+ 			interrupts = <GIC_SPI 211 IRQ_TYPE_LEVEL_LOW>;
+ 			memory-region = <&conn_emi>;
+-			resets = <&watchdog 9>, <&watchdog 12>;
+-			reset-names = "consys", "consys-mcu";
+-			assigned-clocks = <&topckgen CLK_TOP_RTC_SEL>;
+-			assigned-clock-parents = <&topckgen CLK_TOP_RTC_32K>;
+-			mediatek,infracfg = <&infracfg>;
+-			mediatek,topckgen = <&topckgen>;
+ 			status = "disabled";
+ 		};
+-
+ 		ethsys: syscon@1b000000 {
+ 			compatible = "mediatek,mt7626-ethsys",
+ 				     "mediatek,mt7629-ethsys", "syscon";
+diff --git a/drivers/net/dsa/realtek/rtl8365mb_main.c b/drivers/net/dsa/realtek/rtl8365mb_main.c
+index 3b5785078..8032446b6 100644
+--- a/drivers/net/dsa/realtek/rtl8365mb_main.c
++++ b/drivers/net/dsa/realtek/rtl8365mb_main.c
+@@ -3126,6 +3126,16 @@ static int rtl8365mb_setup(struct dsa_switch *ds)
+ 		goto out_error;
+ 	}
+ 
++	/* Out of reset the chip forwards between all ports, WAN included. Stop
++	 * that before anything else. A PHY cannot have link yet: negotiation
++	 * starts with at least 1.2 s of silence (IEEE 802.3, break_link_timer).
++	 */
++	for (int i = 0; i < priv->num_ports; i++) {
++		ret = rtl8365mb_port_set_isolation(priv, i, 0);
++		if (ret)
++			goto out_error;
++	}
++
+ 	ret = rtl8365mb_sds_probe_option(priv);
+ 	if (ret) {
+ 		dev_err(priv->dev, "failed to probe SerDes chip option: %pe\n",
+-- 
+2.43.0
+

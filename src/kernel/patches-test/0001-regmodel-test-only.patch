@@ -1,0 +1,961 @@
+Register model of the MT7626 for "qemu -M virt". For tests only, never for a router.
+SPDX-License-Identifier: GPL-2.0-only
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/arch/arm/boot/dts/mediatek/Makefile b/arch/arm/boot/dts/mediatek/Makefile
+index 03058e532..c714b6dbf 100644
+--- a/arch/arm/boot/dts/mediatek/Makefile
++++ b/arch/arm/boot/dts/mediatek/Makefile
+@@ -1,6 +1,6 @@
+ # SPDX-License-Identifier: GPL-2.0
+ dtb-$(CONFIG_MACH_MT7626) += \
+-	mt7626-archer-c80-v1-ram.dtb \
++	mt7626-archer-c80-v1-ram.dtb mt7626-a8-qemu.dtb mt7626-a8-backup-qemu.dtb mt7626-a8-backup-32m-qemu.dtb mt7626-a8-wired-qemu.dtb mt7626-a8-uplink-qemu.dtb \
+ 	mt7626-tplink-archer-a8-v1.dtb \
+ 	mt7626-tplink-archer-a8-v1-wired.dtb \
+ 	mt7626-tplink-archer-a8-v1-uplink.dtb \
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-a8-backup-32m-qemu.dts b/arch/arm/boot/dts/mediatek/mt7626-a8-backup-32m-qemu.dts
+new file mode 100644
+index 000000000..a5ef05c2f
+--- /dev/null
++++ b/arch/arm/boot/dts/mediatek/mt7626-a8-backup-32m-qemu.dts
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* TEST ONLY: as on the router, 32 MiB with the radio area kept free. The flash
++ * window is the second NOR chip of "qemu -M virt", attached read only.
++ */
++#include "mt7626-tplink-archer-a8-v1-backup.dts"
++#include "mt7626-a8-qemu-virt.dtsi"
++
++/ {
++	chosen {
++		linux,usable-memory-range = <0x40200000 0x01e00000>;
++		bootargs = "console=ttyAMA0 loglevel=6";
++	};
++
++	virtio@a000000 {
++		compatible = "virtio,mmio";
++		reg = <0x0a000000 0x200>;
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SPI 16 IRQ_TYPE_EDGE_RISING>;
++	};
++};
++
++&flash_window {
++	reg = <0x04000000 0x400000>;
++};
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-a8-backup-qemu.dts b/arch/arm/boot/dts/mediatek/mt7626-a8-backup-qemu.dts
+new file mode 100644
+index 000000000..5c5f95703
+--- /dev/null
++++ b/arch/arm/boot/dts/mediatek/mt7626-a8-backup-qemu.dts
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* TEST ONLY */
++/* the flash window is RAM that QEMU fills from a file; HTTP goes through virtio */
++#include "mt7626-tplink-archer-a8-v1-backup.dts"
++#include "mt7626-a8-qemu-virt.dtsi"
++
++/ {
++	reserved-memory {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		fake@43c00000 {
++			reg = <0x43c00000 0x400000>;
++			no-map;
++		};
++	};
++
++	virtio@a000000 {
++		compatible = "virtio,mmio";
++		reg = <0x0a000000 0x200>;
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SPI 16 IRQ_TYPE_EDGE_RISING>;
++	};
++};
++
++&flash_window {
++	reg = <0x43c00000 0x400000>;
++};
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-a8-qemu-virt.dtsi b/arch/arm/boot/dts/mediatek/mt7626-a8-qemu-virt.dtsi
+new file mode 100644
+index 000000000..729ceeac7
+--- /dev/null
++++ b/arch/arm/boot/dts/mediatek/mt7626-a8-qemu-virt.dtsi
+@@ -0,0 +1,43 @@
++/* TEST ONLY: the GIC and UART of "qemu -M virt" */
++
++/ {
++	aliases {
++		serial0 = &pl011;
++	};
++
++	chosen {
++		/delete-property/ linux,usable-memory-range;
++	};
++
++	apb_pclk: apb-pclk {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <24000000>;
++	};
++
++	pl011: serial@9000000 {
++		compatible = "arm,pl011", "arm,primecell";
++		reg = <0x09000000 0x1000>;
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SPI 1 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&apb_pclk>, <&apb_pclk>;
++		clock-names = "uartclk", "apb_pclk";
++	};
++
++	psci {
++		compatible = "arm,psci-1.0", "arm,psci-0.2", "arm,psci";
++		method = "hvc";
++	};
++};
++
++&gic {
++	reg = <0x08000000 0x1000>, <0x08010000 0x1000>;
++};
++
++&timer {
++	clock-frequency = <62500000>;
++};
++
++&uart0 {
++	status = "disabled";
++};
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-a8-qemu.dts b/arch/arm/boot/dts/mediatek/mt7626-a8-qemu.dts
+new file mode 100644
+index 000000000..2891b51b2
+--- /dev/null
++++ b/arch/arm/boot/dts/mediatek/mt7626-a8-qemu.dts
+@@ -0,0 +1,4 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* TEST ONLY */
++#include "mt7626-tplink-archer-a8-v1.dts"
++#include "mt7626-a8-qemu-virt.dtsi"
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-a8-uplink-qemu.dts b/arch/arm/boot/dts/mediatek/mt7626-a8-uplink-qemu.dts
+new file mode 100644
+index 000000000..fb99bdb8e
+--- /dev/null
++++ b/arch/arm/boot/dts/mediatek/mt7626-a8-uplink-qemu.dts
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* TEST ONLY: the Wi-Fi uplink image's device tree on the register model, 32 MiB,
++ * plus three spare virtio slots. The flash controller is modelled too (a8_nor.h).
++ */
++#include "mt7626-tplink-archer-a8-v1-uplink.dts"
++#include "mt7626-a8-qemu-virt.dtsi"
++
++/ {
++	chosen {
++		linux,usable-memory-range = <0x40200000 0x01e00000>;
++		bootargs = "set by the test";
++	};
++
++	virtio@a000000 {
++		compatible = "virtio,mmio";
++		reg = <0x0a000000 0x200>;
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SPI 16 IRQ_TYPE_EDGE_RISING>;
++	};
++
++	virtio@a000200 {
++		compatible = "virtio,mmio";
++		reg = <0x0a000200 0x200>;
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SPI 17 IRQ_TYPE_EDGE_RISING>;
++	};
++
++	virtio@a000400 {
++		compatible = "virtio,mmio";
++		reg = <0x0a000400 0x200>;
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SPI 18 IRQ_TYPE_EDGE_RISING>;
++	};
++};
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-a8-wired-qemu.dts b/arch/arm/boot/dts/mediatek/mt7626-a8-wired-qemu.dts
+new file mode 100644
+index 000000000..2e0692e87
+--- /dev/null
++++ b/arch/arm/boot/dts/mediatek/mt7626-a8-wired-qemu.dts
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* TEST ONLY: the wired router image's device tree on the register model, 32 MiB,
++ * plus three spare virtio slots. The flash controller is modelled too (a8_nor.h).
++ */
++#include "mt7626-tplink-archer-a8-v1-wired.dts"
++#include "mt7626-a8-qemu-virt.dtsi"
++
++/ {
++	chosen {
++		linux,usable-memory-range = <0x40200000 0x01e00000>;
++		bootargs = "set by the test";
++	};
++
++	virtio@a000000 {
++		compatible = "virtio,mmio";
++		reg = <0x0a000000 0x200>;
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SPI 16 IRQ_TYPE_EDGE_RISING>;
++	};
++
++	virtio@a000200 {
++		compatible = "virtio,mmio";
++		reg = <0x0a000200 0x200>;
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SPI 17 IRQ_TYPE_EDGE_RISING>;
++	};
++
++	virtio@a000400 {
++		compatible = "virtio,mmio";
++		reg = <0x0a000400 0x200>;
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SPI 18 IRQ_TYPE_EDGE_RISING>;
++	};
++};
+diff --git a/arch/arm/include/asm/io.h b/arch/arm/include/asm/io.h
+index ad369ea02..b19be3f2a 100644
+--- a/arch/arm/include/asm/io.h
++++ b/arch/arm/include/asm/io.h
+@@ -50,6 +50,16 @@ void __raw_readsb(const volatile void __iomem *addr, void *data, int bytelen);
+ void __raw_readsw(const volatile void __iomem *addr, void *data, int wordlen);
+ void __raw_readsl(const volatile void __iomem *addr, void *data, int longlen);
+ 
++#ifdef CONFIG_A8_REGMODEL
++bool a8m_write(const volatile void __iomem *addr, u32 val, int size);
++bool a8m_read(const volatile void __iomem *addr, u32 *val, int size);
++#define A8M_W(a, v, n)	do { if (a8m_write(a, v, n)) return; } while (0)
++#define A8M_R(a, n)	do { u32 __v; if (a8m_read(a, &__v, n)) return __v; } while (0)
++#else
++#define A8M_W(a, v, n)	do { } while (0)
++#define A8M_R(a, n)	do { } while (0)
++#endif
++
+ #if __LINUX_ARM_ARCH__ < 6
+ /*
+  * Half-word accesses are problematic with RiscPC due to limitations of
+@@ -78,6 +88,7 @@ static __no_kasan_or_inline u16 __raw_readw(const volatile void __iomem *addr)
+ #define __raw_writew __raw_writew
+ static inline void __raw_writew(u16 val, volatile void __iomem *addr)
+ {
++	A8M_W(addr, val, 2);
+ 	asm volatile("strh %1, %0"
+ 		     : : "Q" (*(volatile u16 __force *)addr), "r" (val));
+ }
+@@ -86,6 +97,8 @@ static inline void __raw_writew(u16 val, volatile void __iomem *addr)
+ static inline u16 __raw_readw(const volatile void __iomem *addr)
+ {
+ 	u16 val;
++
++	A8M_R(addr, 2);
+ 	asm volatile("ldrh %0, %1"
+ 		     : "=r" (val)
+ 		     : "Q" (*(volatile u16 __force *)addr));
+@@ -96,6 +109,7 @@ static inline u16 __raw_readw(const volatile void __iomem *addr)
+ #define __raw_writeb __raw_writeb
+ static inline void __raw_writeb(u8 val, volatile void __iomem *addr)
+ {
++	A8M_W(addr, val, 1);
+ 	asm volatile("strb %1, %0"
+ 		     : : "Qo" (*(volatile u8 __force *)addr), "r" (val));
+ }
+@@ -103,6 +117,7 @@ static inline void __raw_writeb(u8 val, volatile void __iomem *addr)
+ #define __raw_writel __raw_writel
+ static inline void __raw_writel(u32 val, volatile void __iomem *addr)
+ {
++	A8M_W(addr, val, 4);
+ 	asm volatile("str %1, %0"
+ 		     : : "Qo" (*(volatile u32 __force *)addr), "r" (val));
+ }
+@@ -111,6 +126,8 @@ static inline void __raw_writel(u32 val, volatile void __iomem *addr)
+ static inline u8 __raw_readb(const volatile void __iomem *addr)
+ {
+ 	u8 val;
++
++	A8M_R(addr, 1);
+ 	asm volatile("ldrb %0, %1"
+ 		     : "=r" (val)
+ 		     : "Qo" (*(volatile u8 __force *)addr));
+@@ -121,6 +138,8 @@ static inline u8 __raw_readb(const volatile void __iomem *addr)
+ static inline u32 __raw_readl(const volatile void __iomem *addr)
+ {
+ 	u32 val;
++
++	A8M_R(addr, 4);
+ 	asm volatile("ldr %0, %1"
+ 		     : "=r" (val)
+ 		     : "Qo" (*(volatile u32 __force *)addr));
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt7626.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt7626.c
+index 238c71a59..72efa339e 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mt7626.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt7626.c
+@@ -428,11 +428,25 @@ static int mt7626_map_emi(struct mt7626_soc *soc)
+ 	return soc->emi ? 0 : -ENOMEM;
+ }
+ 
++static int a8_stuck;
++module_param(a8_stuck, int, 0444);
++static DECLARE_WAIT_QUEUE_HEAD(a8_never);
++
+ static int mt7626_soc_start(struct mt7626_soc *soc)
+ {
+ 	int i, ret;
+ 
+ 	dev_info(soc->dev, "step 1: power and identity\n");
++	/* TEST ONLY: what a real chip could do to us at the first access */
++	if (a8_stuck == 1)
++		wait_event(a8_never, false);	/* sleeps, holds the device */
++	if (a8_stuck == 2) {
++		local_irq_disable();
++		for (;;)
++			cpu_relax();
++	}
++	if (a8_stuck == 3)
++		*(volatile u32 *)0x10 = 1;
+ 	ret = mt7626_check_power(soc);
+ 	if (ret)
+ 		return ret;
+diff --git a/drivers/pinctrl/core.c b/drivers/pinctrl/core.c
+index b3eec63c0..39261c9e6 100644
+--- a/drivers/pinctrl/core.c
++++ b/drivers/pinctrl/core.c
+@@ -1335,7 +1335,7 @@ static int pinctrl_commit_state(struct pinctrl *p, struct pinctrl_state *state)
+ 	return 0;
+ 
+ unapply_new_state:
+-	dev_err(p->dev, "Error applying setting, reverse things back\n");
++	dev_err(p->dev, "Error %d applying setting type %d, reverse things back\n", ret, setting->type);
+ 
+ 	list_for_each_entry(setting2, &state->settings, node) {
+ 		if (&setting2->node == &setting->node)
+diff --git a/drivers/soc/mediatek/Kconfig b/drivers/soc/mediatek/Kconfig
+index 17a512115..d3c29f6a7 100644
+--- a/drivers/soc/mediatek/Kconfig
++++ b/drivers/soc/mediatek/Kconfig
+@@ -115,4 +115,7 @@ config C80_NET_SELFTEST
+ 	  Test actual Linux network callbacks without C80 peripherals.
+ 	  Never enable in a router image.
+ 
++config A8_REGMODEL
++	bool "TEST ONLY: MT7626 register model for QEMU"
++
+ endmenu
+diff --git a/drivers/soc/mediatek/Makefile b/drivers/soc/mediatek/Makefile
+index 1c86ee59f..c48ea8233 100644
+--- a/drivers/soc/mediatek/Makefile
++++ b/drivers/soc/mediatek/Makefile
+@@ -12,3 +12,4 @@ obj-$(CONFIG_C80_MCU_TRANSPORT_TEST) += c80_mcu_transport.o
+ obj-$(CONFIG_A8_BRINGUP) += a8_bringup.o
+ obj-$(CONFIG_A8_RAMLOG) += a8_ramlog.o
+ obj-$(CONFIG_C80_NET_SELFTEST) += c80_net_selftest.o
++obj-$(CONFIG_A8_REGMODEL) += a8_regmodel.o
+diff --git a/drivers/soc/mediatek/a8_model.h b/drivers/soc/mediatek/a8_model.h
+new file mode 100644
+index 000000000..1c7614210
+--- /dev/null
++++ b/drivers/soc/mediatek/a8_model.h
+@@ -0,0 +1,234 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Register model of the MT7626 blocks and the RTL8367S that Ethernet start-up
++ * touches. The same code runs under the A8's stock U-Boot (Unicorn) and inside a
++ * QEMU test kernel, so that both write sequences can be compared.
++ * It is a bookkeeping model: it proves WHAT software writes, not that the
++ * hardware reacts. MODEL_LOG(fmt, ...) and u32/u16 come from the includer. */
++#ifndef A8_MODEL_H
++#define A8_MODEL_H
++
++#define M_SLOTS 4096
++static u32 m_key[M_SLOTS], m_val[M_SLOTS];
++static u16 m_sw[0x10000], m_phy[32][0x1000], m_sds[32][256];
++static u16 m_lat[32];		/* registers of MDIO address 29 (switch) */
++static u32 m_dropped;
++static u16 m_id = 0x6367;	/* switch chip id */
++static int m_eth_on;		/* ETHSYS already powered at the start */
++static u16 m_option = 1;	/* chip option: picks the SerDes tuning */
++
++static u32 *m_slot(u32 pa)
++{
++	u32 i = (pa * 2654435761u) >> 20, n;
++
++	for (n = 0; n < M_SLOTS; n++, i = (i + 1) % M_SLOTS) {
++		if (m_key[i] == pa)
++			return &m_val[i];
++		if (!m_key[i]) {
++			m_key[i] = pa;
++			return &m_val[i];
++		}
++	}
++	m_dropped++;
++	return &m_val[0];
++}
++
++static void m_phy_write(u32 p, u32 r, u16 v)
++{
++	m_phy[p][r] = r == 0x200 ? v & ~0x8200 : v;	/* BMCR: reset, restart clear */
++}
++
++static void m_sw_write(u32 a, u16 v)
++{
++	u32 p, r;
++
++	m_sw[a] = v;
++	if (a >= 0x2000 && a < 0x20a0) {	/* direct window to PHY registers */
++		p = (a - 0x2000) >> 5;
++		r = 0x200 + (a & 31);
++		m_phy_write(p, r, v);
++		MODEL_LOG("PHY p%u ocp %04x %04x\n", p, r * 2 + 0xa000, v);
++		return;
++	}
++	if (a == 0x1f00) {			/* PHY (OCP) command */
++		u32 ocp = (m_sw[0x1f02] & 0x1f) << 1 | ((m_sw[0x1f02] >> 8) & 0xf) << 6;
++
++		p = (m_sw[0x1f02] >> 5) & 7;
++		ocp |= (m_sw[0x1d15] & 0xfc0) << 4;
++		r = ocp >> 1 & 0xfff;
++		if (v & 1) {
++			if (v & 2) {
++				m_phy_write(p, r, m_sw[0x1f03]);
++				MODEL_LOG("PHY p%u ocp %04x %04x\n", p, ocp, m_sw[0x1f03]);
++			} else {
++				m_sw[0x1f04] = m_phy[p][r];
++			}
++		}
++		m_sw[a] = 0;
++		return;
++	}
++	if (a == 0x1f02 || a == 0x1f03 || a == 0x1d15)
++		return;
++	if (a == 0x6600) {			/* SerDes command */
++		p = m_sw[0x6601] >> 8 & 31;
++		r = m_sw[0x6601] & 0xff;
++		if ((v & 0xc0) == 0xc0) {
++			m_sds[p][r] = m_sw[0x6602];
++			MODEL_LOG("SDS %02x:%02x %04x (cmd %04x)\n", p, r, m_sw[0x6602], v);
++		} else if (v & 0x80) {
++			m_sw[0x6602] = m_sds[p][r];
++		}
++		return;
++	}
++	if (a == 0x6601 || a == 0x6602)
++		return;
++	MODEL_LOG("SW %04x %04x\n", a, v);
++	if (a == 0x0500)			/* table: writes find a slot */
++		m_sw[0x0502] = v & 8 ? 1u << 12 : 0;
++	if (a == 0x1322 && (v & 1)) {		/* chip reset, clears itself */
++		m_sw[a] = 0;
++		MODEL_LOG("# switch chip reset\n");
++	}
++}
++
++static u16 m_sw_read(u32 a)
++{
++	if (a == 0x1300)
++		return m_sw[0x13c2] == 0x0249 ? m_id : 0;
++	if (a == 0x1301)
++		return m_sw[0x13c2] == 0x0249 ? 0x00a0 : 0;
++	if (a == 0x13c1)
++		return m_sw[0x13c0] == 0x0249 ? m_option : 0;
++	if (a == 0x1f01)
++		return 0;
++	if (a >= 0x2000 && a < 0x20a0)
++		return m_phy[(a - 0x2000) >> 5][0x200 + (a & 31)];
++	return m_sw[a];
++}
++
++static u16 m_mdio(u32 p, u32 r, int wr, u16 v)
++{
++	if (p != 29) {				/* nothing else on the bus */
++		if (wr)
++			MODEL_LOG("MDIO %u.%u %04x (nobody there)\n", p, r, v);
++		return 0xffff;
++	}
++	if (!wr)
++		return m_lat[r];
++	m_lat[r] = v;
++	if (r == 21 && (v & 3) == 1)
++		m_lat[25] = m_sw_read(m_lat[23]);
++	else if (r == 21 && (v & 3) == 3)
++		m_sw_write(m_lat[23], m_lat[24]);
++	return 0;
++}
++
++/* On the chip an access to an unpowered or bus-protected block can hang. */
++static void m_powered(u32 pa)
++{
++	u32 c = *m_slot(0x100062e0);
++
++	if (pa >> 24 == 0x1b && ((c & 0xf1f) != 0xd || *m_slot(0x10000220) & 0x20008))
++		MODEL_LOG("# HANG: %08x touched with ETHSYS off (%04x)\n", pa, c);
++}
++
++static u32 model_read(u32 pa)
++{
++	u32 v = *m_slot(pa), c;
++
++	m_powered(pa);
++
++	switch (pa) {
++	case 0x1000660c:			/* SPM power status */
++	case 0x10006610:
++		c = *m_slot(0x100062e0);
++		return (c & (pa == 0x1000660c ? 4 : 8)) ? 1u << 24 : 0;
++	case 0x100062e0:			/* SRAM ack follows power down */
++		return (v & ~0xf000u) | ((v & 0xf00) << 4);
++	case 0x10000228:			/* bus protection status */
++		return *m_slot(0x10000220);
++	}
++	return v;
++}
++
++/* mask: bytes written, already shifted into the 32 bit word at pa */
++static void model_write(u32 pa, u32 v, u32 mask)
++{
++	u32 *s = m_slot(pa), *c;
++
++	m_powered(pa);
++	if (pa != 0x1b100a20 && pa != 0x1b101a18)
++		v = (*s & ~mask) | (v & mask);
++	if (pa == 0x1b110004) {			/* MDIO master */
++		if (v & 0x80000000u) {
++			u32 p = v >> 20 & 31, r = v >> 25 & 31;
++
++			if ((v >> 18 & 3) == 1)
++				m_mdio(p, r, 1, v);
++			else
++				v = (v & ~0xffffu) | m_mdio(p, r, 0, 0);
++		}
++		*s = v & 0x7fffffffu;
++		return;
++	}
++	if ((pa & ~0xffu) == 0x10217000 || (pa & ~0xffu) == 0x10217100) {
++		u32 o = pa & 0xfc;		/* set and clear aliases */
++
++		if ((o & 0xc) == 4 || (o & 0xc) == 8) {
++			u32 *t = m_slot(pa & ~0xcu);
++
++			*t = (o & 0xc) == 4 ? *t | v : *t & ~v;
++			MODEL_LOG("W %08x %08x\n", pa & ~0xcu, *t);
++			return;
++		}
++	}
++	if (pa == 0x1b100a20 || pa == 0x1b101a18) {	/* interrupt status: write 1 to clear */
++		*s &= ~v;
++		return;
++	}
++	/* clock gate registers with separate set, clear and status words */
++	if (pa == 0x10000040 || pa == 0x10000044)
++		c = m_slot(0x10000048), *c = pa & 4 ? *c & ~v : *c | v;
++	else if (pa >= 0x10002008 && pa <= 0x10002014)
++		c = m_slot(0x10002018 + (pa & 4)),
++		*c = pa >= 0x10002010 ? *c & ~v : *c | v;
++	*s = v;
++	MODEL_LOG("W %08x %08x\n", pa, v);
++}
++
++static void model_init(void)
++{
++	int p;
++
++	*m_slot(0x10000220) = 0x00020008;	/* ETHSYS bus protection on */
++	*m_slot(0x100062e0) = 0x00000f12;	/* domain off, SRAM down, isolated */
++	if (m_eth_on) {
++		*m_slot(0x10000220) = 0;
++		*m_slot(0x100062e0) = 0x0000000d;
++	}
++	*m_slot(0x1b1280e8) = 0x10;		/* SGMII PHY powered down */
++	*m_slot(0x1b128000) = 0x1140;		/* negotiation on after reset */
++	*m_slot(0x1b128004) = 0x4d544950;	/* "MTIP", read on C80 hardware */
++	*m_slot(0x1b128020) = 0x31120103;
++	*m_slot(0x1b130004) = 0x4d544950;
++	*m_slot(0x1b128014) = *m_slot(0x1b130014) = 0x00010000;	/* version 1 */
++	m_sw[0x1d11] = 0x1000;			/* C80 hardware ends at 1f00 */
++	for (p = 0; p < 5; p++) {
++		u32 b = 0xa400 >> 1 & 0xfff;
++
++		m_phy[p][b + 0] = 0x1940;	/* as factory code leaves it: power down */
++		m_phy[p][b + 1] = 0x7949;
++		m_phy[p][b + 2] = 0x001c;
++		m_phy[p][b + 3] = 0xc942;
++		m_phy[p][b + 4] = 0x0de1;
++		m_phy[p][b + 9] = 0x0200;
++		m_sw[0x130f] |= 0x20;		/* worst case: global PHY power down */
++		m_phy[p][b + 15] = 0x2000;
++		if (p == 1) {			/* a gigabit partner on port 1 */
++			m_phy[p][b + 1] = 0x796d;
++			m_phy[p][b + 5] = 0xc5e1;
++			m_phy[p][b + 10] = 0x3c00;
++			m_phy[p][0xa434 >> 1 & 0xfff] = 0x002e;	/* GENSTAT: link, 1000, full */
++		}
++	}
++}
++#endif
+diff --git a/drivers/soc/mediatek/a8_nor.h b/drivers/soc/mediatek/a8_nor.h
+new file mode 100644
+index 000000000..8b65c57ee
+--- /dev/null
++++ b/drivers/soc/mediatek/a8_nor.h
+@@ -0,0 +1,193 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* TEST ONLY: MediaTek SPI NOR controller (0x11014000) with a GD25Q32 behind it,
++ * as drivers/spi/spi-mtk-nor.c uses it. The chip's contents are a file on the
++ * host (a8nor=PATH), reached by semihosting. Commands stay busy for two polls,
++ * the chip for typical data sheet times; anything illegal prints "NORBAD". */
++#include <linux/io.h>
++#include <linux/string.h>
++
++static u32 n_r[0x800 / 4], n_fill, n_poll;
++static u64 n_since;
++static u8 n_pp[128], n_buf[256], n_sr[3] = { 0, 2, 0 };
++static bool n_wel;
++static u64 n_busy;
++static int n_fd = -1;
++static char n_path[96];
++
++static int __init n_opt(char *s) { strscpy(n_path, s, sizeof(n_path)); return 0; }
++early_param("a8nor", n_opt);
++
++static noinline long n_host(long op, void *arg)
++{
++	register long r0 asm("r0") = op;
++	register void *r1 asm("r1") = arg;
++
++	asm volatile("svc 0xab" : "+r" (r0) : "r" (r1) : "memory", "cc", "lr");
++	return r0;
++}
++
++static void n_file(u32 at, void *p, u32 n, bool wr)
++{
++	u32 seek[2], io[3];
++
++	if (n_fd < 0) {
++		u32 o[3] = { (u32)n_path, 3, strlen(n_path) };
++
++		n_fd = n_host(1, o);
++		if (n_fd < 0)
++			panic("NORBAD no flash file %s\n", n_path);
++	}
++	seek[0] = n_fd; seek[1] = at & 0x3fffff;
++	io[0] = n_fd; io[1] = (u32)p; io[2] = n;
++	if (n_host(0x0a, seek) || n_host(wr ? 5 : 6, io))
++		MODEL_LOG("NORBAD host file error at %06x\n", at);
++}
++
++static bool n_ready(const char *what)
++{
++	if (ktime_get_ns() >= n_busy)
++		return true;
++	MODEL_LOG("NORBAD %s while the chip is busy\n", what);
++	return false;
++}
++
++/* may this range be changed? takes the write enable latch */
++static bool n_change(u32 at, u32 n, u32 us, const char *what)
++{
++	if (!n_ready(what))
++		return false;
++	if (!n_wel) {
++		MODEL_LOG("NORBAD %s at %06x without write enable\n", what, at);
++		return false;
++	}
++	n_wel = false;
++	n_busy = ktime_get_ns() + us * 1000ull;
++	if (at < 0x25000 || at + n > 0x3fe000)
++		MODEL_LOG("NORBAD %s reached protected flash %06x\n", what, at);
++	return true;
++}
++
++static void n_erase(u32 at, u32 n, u32 us)
++{
++	u32 i;
++
++	at &= 0x3fffff & ~(n - 1);
++	if (!n_change(at, n, us, "erase"))
++		return;
++	MODEL_LOG("NOR erase %06x %x\n", at, n);
++	memset(n_buf, 0xff, sizeof(n_buf));
++	for (i = 0; i < n; i += sizeof(n_buf))
++		n_file(at + i, n_buf, sizeof(n_buf), true);
++}
++
++static void n_program(void)
++{
++	u32 at = (n_r[4] & 255) | (n_r[5] & 255) << 8 | (n_r[6] & 255) << 16;
++	bool buffered = n_r[0x64 / 4] & 1;
++	u32 n = buffered ? 128 : 1, i, page = at & ~255u;
++
++	if (!(n_r[0x64 / 4] & 0x10) || (n_r[0x20 / 4] & 255) != 0x02)
++		MODEL_LOG("NORBAD program opcode %02x\n", n_r[0x20 / 4]);
++	if (buffered && n_fill != 128)
++		MODEL_LOG("NORBAD program with %u bytes in the buffer\n", n_fill);
++	n_fill = 0;
++	if (!n_change(at, n, buffered ? 600 : 50, "program"))
++		return;
++	n_file(page, n_buf, 256, false);
++	for (i = 0; i < n; i++)
++		n_buf[(at + i) & 255] &= buffered ? n_pp[i] : n_r[0x1c / 4];
++	n_file(page, n_buf, 256, true);
++}
++
++static void n_command(void)
++{
++	u32 n = n_r[1] / 8, i, at;
++	u8 t[8] = { 0 }, x[8];
++
++	if (n_r[1] % 8 || !n || n > 7) {
++		MODEL_LOG("NORBAD command of %u bits\n", n_r[1]);
++		return;
++	}
++	for (i = 0; i < 6 && i < n; i++)
++		t[i] = n_r[(0x20 + 4 * (5 - i)) / 4];
++	memset(x, 0xff, sizeof(x));
++	at = t[1] << 16 | t[2] << 8 | t[3];
++	switch (t[0]) {
++	case 0x05:
++		memset(x, n_sr[0] | n_wel << 1 | (ktime_get_ns() < n_busy), sizeof(x));
++		break;
++	case 0x35: memset(x, n_sr[1], sizeof(x)); break;
++	case 0x15: memset(x, n_sr[2], sizeof(x)); break;
++	case 0x9f:
++		x[1] = 0xc8; x[2] = 0x40; x[3] = 0x16;
++		break;
++	case 0x06: if (n_ready("write enable")) n_wel = true; break;
++	case 0x04: n_wel = false; break;
++	case 0x20: n_erase(at, 0x1000, 45000); break;
++	case 0x52: n_erase(at, 0x8000, 150000); break;
++	case 0xd8: n_erase(at, 0x10000, 250000); break;
++	case 0x01: case 0x31: case 0x11:
++		MODEL_LOG("NOR status write %02x: %02x %02x\n", t[0], t[1], t[2]);
++		n_wel = false;
++		break;
++	case 0x5a: case 0x66: case 0x99: break;	/* no SFDP; reset */
++	default:
++		MODEL_LOG("NORBAD unknown opcode %02x\n", t[0]);
++	}
++	for (i = 0; i < 10; i++)
++		n_r[(0x38 + 4 * i) / 4] = i < n ? x[n - 1 - i] : 0;
++}
++
++static void n_dma(void)
++{
++	u32 at = n_r[0x71c / 4], to = n_r[0x720 / 4], end = n_r[0x724 / 4];
++
++	if ((to | end | at) & 15 || end <= to || to < 0x40200000 || end > 0x42000000 || at + end - to > 0x400000) {
++		MODEL_LOG("NORBAD dma %06x to %08x-%08x\n", at, to, end);
++		return;
++	}
++	if (n_ready("dma read"))
++		n_file(at, phys_to_virt(to), end - to, false);
++}
++
++static void nor_write(u32 o, u32 v, u32 mask)
++{
++	u8 b;
++
++	if (o >= 0x800)
++		return;
++	n_r[o / 4] = (n_r[o / 4] & ~mask) | (v & mask);
++	if (o == 0x98) {
++		if (n_fill < 128)
++			memcpy(n_pp + n_fill, &v, 4);
++		n_fill += 4;
++	} else if (o == 0 && v) {
++		n_poll = 2;
++		n_since = ktime_get_ns();
++		if (v & 4)
++			n_command();
++		if (v & 0x10)
++			n_program();
++		if (v & 1 && n_ready("read")) {
++			n_file((n_r[4] & 255) | (n_r[5] & 255) << 8 | (n_r[6] & 255) << 16, &b, 1, false);
++			n_r[3] = b;
++		}
++	} else if (o == 0x718 && v & 1) {
++		n_poll = 2;
++		n_since = ktime_get_ns();
++		n_dma();
++	}
++}
++
++static u32 nor_read(u32 o)
++{
++	if (o >= 0x800)
++		return 0;
++	/* done after two polls, or after a while: a real chip does not wait for
++	 * a driver that was kept from polling by a busy host
++	 */
++	if ((o == 0 || o == 0x718) && n_r[o / 4] &&
++	    (!n_poll-- || ktime_get_ns() - n_since > 150000))
++		n_r[o / 4] = n_poll = 0;
++	return n_r[o / 4];
++}
+diff --git a/drivers/soc/mediatek/a8_regmodel.c b/drivers/soc/mediatek/a8_regmodel.c
+new file mode 100644
+index 000000000..0e7824974
+--- /dev/null
++++ b/drivers/soc/mediatek/a8_regmodel.c
+@@ -0,0 +1,160 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Test only: answer all MMIO in the MT7626 peripheral ranges from a register
++ * model and print every write. Lets the router's drivers run under QEMU. */
++#include <linux/kernel.h>
++#include <linux/export.h>
++#include <linux/io.h>
++#include <linux/mm.h>
++#include <linux/pgtable.h>
++#include <linux/delay.h>
++#include <linux/ktime.h>
++#include <linux/printk.h>
++#include <linux/panic.h>
++#include <linux/init.h>
++#define MODEL_LOG(...) printk(KERN_INFO "@" __VA_ARGS__)
++#include "a8_model.h"
++#include "a8_nor.h"
++
++static bool a8m_pa(const volatile void __iomem *addr, u32 *pa)
++{
++	u32 va = (__force u32)addr, par;
++
++	if (va < VMALLOC_START || va >= 0xff800000)
++		return false;
++	asm volatile("mcr p15, 0, %1, c7, c8, 0\n isb\n mrc p15, 0, %0, c7, c4, 0"
++		     : "=r" (par) : "r" (va));
++	if (par & 1)
++		return false;
++	*pa = par & 2 ? (par & 0xff000000) | (va & 0xffffff) : (par & 0xfffff000) | (va & 0xfff);
++	return (*pa >> 24) == 0x10 || (*pa >> 20) == 0x110 || (*pa >> 21) == (0x1b000000 >> 21);
++}
++
++/* kernel command line: a8id=6642 a8opt=0 a8eth=1 */
++static int __init a8m_id(char *s) { return kstrtou16(s, 16, &m_id); }
++early_param("a8id", a8m_id);
++static int __init a8m_opt(char *s) { return kstrtou16(s, 16, &m_option); }
++early_param("a8opt", a8m_opt);
++static int __init a8m_eth(char *s) { return kstrtoint(s, 0, &m_eth_on); }
++early_param("a8eth", a8m_eth);
++
++/* clock registers as recorded on a real A8 v1.6 */
++static const u32 a8m_clk[][2] = {
++	{ 0x10209200, 0x00000101 },
++	{ 0x10209204, 0x011e0000 },
++	{ 0x10209208, 0x001e0000 },
++	{ 0x1020920c, 0x80000001 },
++	{ 0x10209210, 0xf1000101 },
++	{ 0x10209214, 0x011c0000 },
++	{ 0x10209218, 0x001c0000 },
++	{ 0x1020921c, 0x80000001 },
++	{ 0x10209220, 0xff000001 },
++	{ 0x10209224, 0x001e0000 },
++	{ 0x10209228, 0x001e0000 },
++	{ 0x1020922c, 0x80000001 },
++	{ 0x10209300, 0x00001105 },
++	{ 0x10209304, 0x00190000 },
++	{ 0x10209308, 0x00000000 },
++	{ 0x1020930c, 0x00190000 },
++	{ 0x10209310, 0x80000001 },
++	{ 0x10209314, 0x00000103 },
++	{ 0x10209318, 0x00118000 },
++	{ 0x1020931c, 0x00118000 },
++	{ 0x10209320, 0x80000001 },
++	{ 0x10209324, 0x00000104 },
++	{ 0x10209328, 0xaf2f9873 },
++	{ 0x1020932c, 0x2f2f9873 },
++	{ 0x10209330, 0x00000002 },
++	{ 0x10209334, 0x00000104 },
++	{ 0x10209338, 0xab5a1cab },
++	{ 0x1020933c, 0x2b5a1cab },
++	{ 0x10209340, 0x00000002 },
++	{ 0x10209344, 0x00001102 },
++	{ 0x10209348, 0x800e8000 },
++	{ 0x1020934c, 0x00000000 },
++	{ 0x10209350, 0x000e8000 },
++	{ 0x10209354, 0x00000002 },
++	{ 0x10209358, 0x00001103 },
++	{ 0x1020935c, 0x00104000 },
++	{ 0x10209360, 0x00000000 },
++	{ 0x10209364, 0x00104000 },
++	{ 0x10209368, 0x80000001 },
++	{ 0x1020936c, 0x2f2f9873 },
++	{ 0x10210040, 0x02010101 },
++	{ 0x10210044, 0x00000000 },
++	{ 0x10210048, 0x00000000 },
++	{ 0x1021004c, 0x00000000 },
++	{ 0x10210050, 0x02080101 },
++	{ 0x10210054, 0x00000000 },
++	{ 0x10210058, 0x00000000 },
++	{ 0x1021005c, 0x00000000 },
++	{ 0x10210060, 0x01010100 },
++	{ 0x10210064, 0x00000000 },
++	{ 0x10210068, 0x00000000 },
++	{ 0x1021006c, 0x00000000 },
++	{ 0x10210070, 0x03030702 },
++	{ 0x10210074, 0x00000000 },
++	{ 0x10210078, 0x00000000 },
++	{ 0x1021007c, 0x00000000 },
++	{ 0x10210080, 0x01060102 },
++	{ 0x10210084, 0x00000000 },
++	{ 0x10210088, 0x00000000 },
++	{ 0x1021008c, 0x00000000 },
++	{ 0x10210090, 0x01010201 },
++	{ 0x10210094, 0x00000000 },
++	{ 0x10210098, 0x00000000 },
++	{ 0x1021009c, 0x00000000 },
++};
++
++static void a8m_once(void)
++{
++	static bool done;
++
++	if (!done) {
++		done = true;
++		model_init();
++		for (int i = 0; i < ARRAY_SIZE(a8m_clk); i++)
++			*m_slot(a8m_clk[i][0]) = a8m_clk[i][1];
++	}
++}
++
++bool a8m_write(const volatile void __iomem *addr, u32 val, int size)
++{
++	unsigned long f;
++	u32 pa, sh, mask;
++
++	/* an interrupt inside a8m_pa() would overwrite the translation result */
++	local_irq_save(f);
++	if (!a8m_pa(addr, &pa)) {
++		local_irq_restore(f);
++		return false;
++	}
++	sh = 8 * (pa & 3);
++	mask = (size == 4 ? ~0u : (1u << 8 * size) - 1) << sh;
++	a8m_once();
++	if (pa >> 12 == 0x11014)
++		nor_write(pa & 0xffc, val << sh, mask);
++	else
++		model_write(pa & ~3u, val << sh, mask);
++	local_irq_restore(f);
++	return true;
++}
++EXPORT_SYMBOL(a8m_write);
++
++bool a8m_read(const volatile void __iomem *addr, u32 *val, int size)
++{
++	unsigned long f;
++	u32 pa;
++
++	local_irq_save(f);
++	if (!a8m_pa(addr, &pa)) {
++		local_irq_restore(f);
++		return false;
++	}
++	a8m_once();
++	*val = (pa >> 12 == 0x11014 ? nor_read(pa & 0xffc) : model_read(pa & ~3u)) >> (8 * (pa & 3));
++	if (size < 4)
++		*val &= (1u << 8 * size) - 1;
++	local_irq_restore(f);
++	return true;
++}
++EXPORT_SYMBOL(a8m_read);

@@ -1,0 +1,73 @@
+From 4d0504d132c93667af9a11766315d701ea224cad Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 17:58:29 +0000
+Subject: [PATCH] net: dsa: realtek: hold the switch in reset when it cannot be
+ used
+
+Log the exact chip id and version, name the RTL8367S-VB (0x6642), whose
+register layout differs, and assert reset again whenever detection or
+registration fails. A switch running without its driver may bridge WAN
+and LAN.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/dsa/realtek/rtl8365mb_main.c | 9 ++++++++-
+ drivers/net/dsa/realtek/rtl83xx.c        | 5 +++++
+ 2 files changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/dsa/realtek/rtl8365mb_main.c b/drivers/net/dsa/realtek/rtl8365mb_main.c
+index 00f8af8f0..5155689ac 100644
+--- a/drivers/net/dsa/realtek/rtl8365mb_main.c
++++ b/drivers/net/dsa/realtek/rtl8365mb_main.c
+@@ -3325,6 +3325,12 @@ static int rtl8365mb_detect(struct realtek_priv *priv)
+ 		}
+ 	}
+ 
++	/* RTL8367S-VB: same package name, but another register layout ("family
++	 * D"). The tables here would misprogram it, so it must not match.
++	 */
++	if (chip_id == 0x6642)
++		dev_err(priv->dev, "this is an RTL8367S-VB, which needs other switch code\n");
++
+ 	if (!mb->chip_info) {
+ 		dev_err(priv->dev,
+ 			"unrecognized switch (id=0x%04x, ver=0x%04x)", chip_id,
+@@ -3332,7 +3338,8 @@ static int rtl8365mb_detect(struct realtek_priv *priv)
+ 		return -ENODEV;
+ 	}
+ 
+-	dev_info(priv->dev, "found an %s switch\n", mb->chip_info->name);
++	dev_info(priv->dev, "found an %s switch (id=0x%04x, ver=0x%04x)\n",
++		 mb->chip_info->name, chip_id, chip_ver);
+ 
+ 	priv->num_ports = RTL8365MB_MAX_NUM_PORTS;
+ 	mb->priv = priv;
+diff --git a/drivers/net/dsa/realtek/rtl83xx.c b/drivers/net/dsa/realtek/rtl83xx.c
+index 8905c9d08..774d7e315 100644
+--- a/drivers/net/dsa/realtek/rtl83xx.c
++++ b/drivers/net/dsa/realtek/rtl83xx.c
+@@ -229,9 +229,13 @@ int rtl83xx_register_switch(struct realtek_priv *priv)
+ 	struct dsa_switch *ds = &priv->ds;
+ 	int ret;
+ 
++	/* On any failure keep the switch in reset: out of reset and without a
++	 * driver it can forward between all ports, i.e. bridge WAN and LAN.
++	 */
+ 	ret = priv->ops->detect(priv);
+ 	if (ret) {
+ 		dev_err_probe(priv->dev, ret, "unable to detect switch\n");
++		rtl83xx_reset_assert(priv);
+ 		return ret;
+ 	}
+ 
+@@ -244,6 +248,7 @@ int rtl83xx_register_switch(struct realtek_priv *priv)
+ 	ret = dsa_register_switch(ds);
+ 	if (ret) {
+ 		dev_err_probe(priv->dev, ret, "unable to register switch\n");
++		rtl83xx_reset_assert(priv);
+ 		return ret;
+ 	}
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,124 @@
+From fefb3137ccc53d69b47730c4fdeaf18b4b804096 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sat, 26 Dec 2026 17:21:24 +0000
+Subject: [PATCH 52/56] net: ethernet: mtk_eth_soc: MT7626: packets in pieces,
+ fewer slow descriptor reads, port limit below wire speed
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/ethernet/mediatek/mtk_eth_soc.c | 56 +++++++++++++++------
+ 1 file changed, 41 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/net/ethernet/mediatek/mtk_eth_soc.c b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+index 8900e574f..fa7dade86 100644
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -758,8 +758,11 @@ static void mtk_set_queue_speed(struct mtk_eth *eth, unsigned int idx,
+ 			break;
+ 		case SPEED_1000:
+ 			val |= MTK_QTX_SCH_MAX_RATE_EN |
+-			       FIELD_PREP(MTK_QTX_SCH_MAX_RATE_MAN, 1) |
+-			       FIELD_PREP(MTK_QTX_SCH_MAX_RATE_EXP, 6) |
++			       /* a little below the wire: the engine does not
++				* count preamble and gap
++				*/
++			       FIELD_PREP(MTK_QTX_SCH_MAX_RATE_MAN, 97) |
++			       FIELD_PREP(MTK_QTX_SCH_MAX_RATE_EXP, 4) |
+ 			       FIELD_PREP(MTK_QTX_SCH_MAX_RATE_WEIGHT, 10);
+ 			break;
+ 		default:
+@@ -1402,6 +1405,25 @@ static void mtk_tx_set_dma_desc(struct net_device *dev, void *txd,
+ 		mtk_tx_set_dma_desc_v1(dev, txd, info);
+ }
+ 
++/* The descriptors lie in a row and are uncached: work out the next one
++ * instead of reading its address back from slow memory.
++ */
++static inline struct mtk_tx_dma *mtk_tx_next(struct mtk_eth *eth,
++					     struct mtk_tx_ring *ring,
++					     struct mtk_tx_dma *txd)
++{
++	struct mtk_tx_dma *next;
++
++	if (!IS_ENABLED(CONFIG_A8_FAST_PATH) ||
++	    !MTK_HAS_CAPS(eth->soc->caps, MTK_QDMA))
++		return mtk_qdma_phys_to_virt(ring, txd->txd2);
++
++	next = (void *)txd + eth->soc->tx.desc_size;
++	if ((void *)next >= ring->dma + ring->dma_size * eth->soc->tx.desc_size)
++		next = ring->dma;
++	return next;
++}
++
+ static int mtk_tx_map(struct sk_buff *skb, struct net_device *dev,
+ 		      int tx_num, struct mtk_tx_ring *ring, bool gso)
+ {
+@@ -1461,7 +1483,7 @@ static int mtk_tx_map(struct sk_buff *skb, struct net_device *dev,
+ 
+ 			if (MTK_HAS_CAPS(soc->caps, MTK_QDMA) ||
+ 			    (i & 0x1)) {
+-				txd = mtk_qdma_phys_to_virt(ring, txd->txd2);
++				txd = mtk_tx_next(eth, ring, txd);
+ 				txd_pdma = qdma_to_pdma(ring, txd);
+ 				if (txd == ring->last_free)
+ 					goto err_dma;
+@@ -1515,20 +1537,22 @@ static int mtk_tx_map(struct sk_buff *skb, struct net_device *dev,
+ 	netdev_tx_sent_queue(txq, skb->len);
+ 	skb_tx_timestamp(skb);
+ 
+-	ring->next_free = mtk_qdma_phys_to_virt(ring, txd->txd2);
++	ring->next_free = mtk_tx_next(eth, ring, txd);
+ 	atomic_sub(n_desc, &ring->free_count);
+ 
+-	/* make sure that all changes to the dma ring are flushed before we
+-	 * continue
+-	 */
+-	wmb();
+-
+ 	if (MTK_HAS_CAPS(soc->caps, MTK_QDMA)) {
+-		if (netif_xmit_stopped(txq) || !netdev_xmit_more())
+-			mtk_w32(eth, txd->txd2, soc->reg_map->qdma.ctx_ptr);
++		if (netif_xmit_stopped(txq) || !netdev_xmit_more()) {
++			/* make sure that all changes to the dma ring are
++			 * flushed before the hardware is told
++			 */
++			wmb();
++			mtk_w32(eth, ring->phys + ((void *)ring->next_free - (void *)ring->dma),
++				soc->reg_map->qdma.ctx_ptr);
++		}
+ 	} else {
+ 		int next_idx;
+ 
++		wmb();
+ 		next_idx = NEXT_DESP_IDX(txd_to_idx(ring, txd, soc->tx.desc_size),
+ 					 ring->dma_size);
+ 		mtk_w32(eth, next_idx, MT7628_TX_CTX_IDX0);
+@@ -2303,10 +2327,11 @@ static int mtk_poll_tx_qdma(struct mtk_eth *eth, int budget,
+ 	xdp_frame_bulk_init(&bq);
+ 
+ 	while ((cpu != dma) && budget) {
+-		u32 next_cpu = desc->txd2;
++		u32 next_cpu;
+ 
+-		desc = mtk_qdma_phys_to_virt(ring, desc->txd2);
+-		if ((desc->txd3 & TX_DMA_OWNER_CPU) == 0)
++		desc = mtk_tx_next(eth, ring, desc);
++		next_cpu = ring->phys + ((void *)desc - (void *)ring->dma);
++		if ((READ_ONCE(desc->txd3) & TX_DMA_OWNER_CPU) == 0)
+ 			break;
+ 
+ 		tx_buf = mtk_desc_to_tx_buf(ring, desc,
+@@ -5382,8 +5407,9 @@ static const struct mtk_soc_data mt7626_data = {
+ 	.caps = MT7629_CAPS,
+ 	/* The frame engine cannot parse the Realtek tag in front of the
+ 	 * EtherType, so checksums and segmentation must be done before it.
++	 * Packets in several pieces are fine.
+ 	 */
+-	.hw_features = 0,
++	.hw_features = NETIF_F_SG,
+ 	.required_clks = MT7629_CLKS_BITMAP,
+ 	.required_pctl = false,
+ 	.has_accounting = true,
+-- 
+2.43.0
+

@@ -1,0 +1,1933 @@
+From 9f18f6a2a0d866cd402152bb84c4583d4d062312 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 18:33:37 +0000
+Subject: [PATCH] wifi: mt76: mt7615: add experimental MT7626 WMAC support
+
+The radio is close to MT7663 (register map, scheduler, ownership, firmware
+container, station table, EEPROM style), sits on the SoC bus with the queues
+of MT7622, and always runs 2.4 GHz and 5 GHz side by side, with a register
+window of its own for the second PHY.
+
+Differences: four firmware images are placed in reserved memory around the
+MCU start, all commands use the MCU ring from the beginning, and registers
+are translated by a fixed table instead of a remap window.
+
+Not yet run on hardware at this point of the series (patches 0042 to 0058
+follow from running it on an Archer A8 v1.6). Facts are marked PROVEN, VENDOR, INFERRED or UNKNOWN
+in the code. Whatever differs from what is known stops the start-up with a
+message. Without the unit's own calibration data the radio stays off, power
+never exceeds the calibrated value, and radar channels are not offered.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../net/wireless/mediatek/mt76/mt7615/Kconfig |  16 +-
+ .../wireless/mediatek/mt76/mt7615/Makefile    |   4 +-
+ .../wireless/mediatek/mt76/mt7615/debugfs.c   |   3 +-
+ .../net/wireless/mediatek/mt76/mt7615/dma.c   |  51 +-
+ .../wireless/mediatek/mt76/mt7615/eeprom.c    |  52 +-
+ .../wireless/mediatek/mt76/mt7615/eeprom.h    |  13 +
+ .../net/wireless/mediatek/mt76/mt7615/init.c  |  81 ++-
+ .../net/wireless/mediatek/mt76/mt7615/mac.c   |  26 +-
+ .../net/wireless/mediatek/mt76/mt7615/mac.h   |   1 +
+ .../net/wireless/mediatek/mt76/mt7615/main.c  |  12 +
+ .../net/wireless/mediatek/mt76/mt7615/mcu.c   | 160 +++++-
+ .../net/wireless/mediatek/mt76/mt7615/mmio.c  |  94 ++-
+ .../wireless/mediatek/mt76/mt7615/mt7615.h    |  35 ++
+ .../wireless/mediatek/mt76/mt7615/mt7626.c    | 537 ++++++++++++++++++
+ .../mediatek/mt76/mt7615/mt7626_map.h         |  58 ++
+ .../wireless/mediatek/mt76/mt7615/pci_init.c  |   4 +-
+ .../wireless/mediatek/mt76/mt7615/pci_mac.c   |   3 +-
+ .../net/wireless/mediatek/mt76/mt7615/regs.h  |   4 +
+ 18 files changed, 1098 insertions(+), 56 deletions(-)
+ create mode 100644 drivers/net/wireless/mediatek/mt76/mt7615/mt7626.c
+ create mode 100644 drivers/net/wireless/mediatek/mt76/mt7615/mt7626_map.h
+
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig b/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig
+index 1ab143914..52551f280 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/Kconfig
+@@ -9,7 +9,7 @@ config MT7615E
+ 	tristate "MediaTek MT7615E and MT7663E (PCIe) support"
+ 	select MT7615_COMMON
+ 	depends on MAC80211
+-	depends on PCI
++	depends on PCI || ARCH_MEDIATEK || COMPILE_TEST
+ 	help
+ 	  This adds support for MT7615-based PCIe wireless devices,
+ 	  which support concurrent dual-band operation at both 5GHz
+@@ -29,6 +29,20 @@ config MT7622_WMAC
+ 	  which has the same feature set as a MT7615, but limited to
+ 	  2.4 GHz only.
+ 
++config MT7626_WMAC
++	bool "MT7626 (SoC) WMAC support (experimental)"
++	depends on MT7615E
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	depends on OF
++	help
++	  This adds support for the dual-band 802.11ac radio inside the MT7626
++	  SoC, as found in the TP-Link Archer A8 v1 and Archer C80 v1.
++
++	  The firmware is not redistributable. It has to be extracted from the
++	  router vendor's own update file.
++
++	  This has never run on hardware. If unsure, say N.
++
+ config MT7663_USB_SDIO_COMMON
+ 	tristate
+ 	select MT7615_COMMON
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/Makefile b/drivers/net/wireless/mediatek/mt76/mt7615/Makefile
+index 2b97b9dde..9f6fe3c22 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/Makefile
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/Makefile
+@@ -12,8 +12,10 @@ mt7615-common-y := main.o init.o mcu.o eeprom.o mac.o \
+ 		   debugfs.o trace.o
+ mt7615-common-$(CONFIG_NL80211_TESTMODE) += testmode.o
+ 
+-mt7615e-y := pci.o pci_init.o dma.o pci_mac.o mmio.o
++mt7615e-y := pci_init.o dma.o pci_mac.o mmio.o
++mt7615e-$(CONFIG_PCI) += pci.o
+ mt7615e-$(CONFIG_MT7622_WMAC) += soc.o
++mt7615e-$(CONFIG_MT7626_WMAC) += mt7626.o
+ 
+ mt7663-usb-sdio-common-y := usb_sdio.o
+ mt7663u-y := usb.o usb_mcu.o
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/debugfs.c b/drivers/net/wireless/mediatek/mt76/mt7615/debugfs.c
+index 2a6d317db..39d7a72a3 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/debugfs.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/debugfs.c
+@@ -277,7 +277,8 @@ mt7615_ampdu_stat_read_phy(struct mt7615_phy *phy,
+ 			   struct seq_file *file)
+ {
+ 	struct mt7615_dev *dev = file->private;
+-	u32 reg = is_mt7663(&dev->mt76) ? MT_MIB_ARNG(0) : MT_AGG_ASRCR0;
++	u32 reg = is_mt7663(&dev->mt76) || is_mt7626(&dev->mt76) ?
++		  MT_MIB_ARNG(0) : MT_AGG_ASRCR0;
+ 	int bound[7], i, range;
+ 
+ 	if (!phy)
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/dma.c b/drivers/net/wireless/mediatek/mt76/mt7615/dma.c
+index bcf786431..401915709 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/dma.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/dma.c
+@@ -20,25 +20,34 @@ mt7622_init_tx_queues_multi(struct mt7615_dev *dev)
+ 		[IEEE80211_AC_VI] = MT7622_TXQ_AC2,
+ 		[IEEE80211_AC_VO] = MT7622_TXQ_AC3,
+ 	};
++	int mgmt_size = MT7615_TX_MGMT_RING_SIZE;
++	int mcu_size = MT7615_TX_MCU_RING_SIZE;
++	int tx_size = MT7615_TX_RING_SIZE / 2;
+ 	int ret;
+ 	int i;
+ 
++	if (is_mt7626(&dev->mt76)) {
++		mgmt_size = MT7626_TX_MGMT_RING_SIZE;
++		mcu_size = MT7626_TX_MCU_RING_SIZE;
++		tx_size = MT7626_TX_RING_SIZE;
++	}
++
+ 	for (i = 0; i < ARRAY_SIZE(wmm_queue_map); i++) {
+ 		ret = mt76_init_tx_queue(&dev->mphy, i, wmm_queue_map[i],
+-					 MT7615_TX_RING_SIZE / 2,
++					 tx_size,
+ 					 MT_TX_RING_BASE, NULL, 0);
+ 		if (ret)
+ 			return ret;
+ 	}
+ 
+ 	ret = mt76_init_tx_queue(&dev->mphy, MT_TXQ_PSD, MT7622_TXQ_MGMT,
+-				 MT7615_TX_MGMT_RING_SIZE,
++				 mgmt_size,
+ 				 MT_TX_RING_BASE, NULL, 0);
+ 	if (ret)
+ 		return ret;
+ 
+ 	return mt76_init_mcu_queue(&dev->mt76, MT_MCUQ_WM, MT7622_TXQ_MCU,
+-				   MT7615_TX_MCU_RING_SIZE, MT_TX_RING_BASE);
++				   mcu_size, MT_TX_RING_BASE);
+ }
+ 
+ static int
+@@ -47,6 +56,8 @@ mt7615_init_tx_queues(struct mt7615_dev *dev)
+ 	int ret;
+ 
+ 	ret = mt76_init_mcu_queue(&dev->mt76, MT_MCUQ_FWDL, MT7615_TXQ_FWDL,
++				  is_mt7626(&dev->mt76) ?
++				  MT7626_TX_FWDL_RING_SIZE :
+ 				  MT7615_TX_FWDL_RING_SIZE, MT_TX_RING_BASE);
+ 	if (ret)
+ 		return ret;
+@@ -106,7 +117,7 @@ int mt7615_wait_pdma_busy(struct mt7615_dev *dev)
+ {
+ 	struct mt76_dev *mdev = &dev->mt76;
+ 
+-	if (!is_mt7663(mdev)) {
++	if (!is_mt7663(mdev) && !is_mt7626(mdev)) {
+ 		u32 mask = MT_PDMA_TX_BUSY | MT_PDMA_RX_BUSY;
+ 		u32 reg = mt7615_reg_map(dev, MT_PDMA_BUSY);
+ 
+@@ -178,10 +189,15 @@ static void mt7663_dma_sched_init(struct mt7615_dev *dev)
+ 	mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_OPTIONAL), 0x70068037);
+ 
+ 	/* each group min quota must larger then PLE_PKT_MAX_SIZE_NUM */
+-	for (i = 0; i < 5; i++)
++	for (i = 0; i < 5; i++) {
++		/* the vendor code leaves the unused group 3 alone on MT7626 */
++		if (i == 3 && is_mt7626(&dev->mt76))
++			continue;
++
+ 		mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_GROUP_QUOTA(i)),
+ 			FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MIN, 0x40) |
+ 			FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MAX, 0x800));
++	}
+ 	mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_GROUP_QUOTA(5)),
+ 		FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MIN, 0x40) |
+ 		FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MAX, 0x40));
+@@ -200,6 +216,12 @@ static void mt7663_dma_sched_init(struct mt7615_dev *dev)
+ 
+ void mt7615_dma_start(struct mt7615_dev *dev)
+ {
++	/* Without the scheduler quotas MT7626 stops at the first ring wrap, and
++	 * the working open driver programs them before it enables the engine.
++	 */
++	if (is_mt7626(&dev->mt76))
++		mt7663_dma_sched_init(dev);
++
+ 	/* start dma engine */
+ 	mt76_set(dev, MT_WPDMA_GLO_CFG,
+ 		 MT_WPDMA_GLO_CFG_TX_DMA_EN |
+@@ -215,10 +237,14 @@ void mt7615_dma_start(struct mt7615_dev *dev)
+ 		mt76_wr(dev, MT_MCU2HOST_INT_ENABLE, MT7663_MCU_CMD_ERROR_MASK);
+ 	}
+ 
++	if (is_mt7626(&dev->mt76))
++		mt76_wr(dev, MT_MCU2HOST_INT_ENABLE, MT7663_MCU_CMD_ERROR_MASK);
++
+ }
+ 
+ int mt7615_dma_init(struct mt7615_dev *dev)
+ {
++	int rx_mcu_ring_size = MT7615_RX_MCU_RING_SIZE;
+ 	int rx_ring_size = MT7615_RX_RING_SIZE;
+ 	u32 mask;
+ 	int ret;
+@@ -233,8 +259,10 @@ int mt7615_dma_init(struct mt7615_dev *dev)
+ 	mt76_rmw_field(dev, MT_WPDMA_GLO_CFG,
+ 		       MT_WPDMA_GLO_CFG_TX_BT_SIZE_BIT0, 0x1);
+ 
++	/* VENDOR: runtime value on MT7626 is 0x10001c75, this field stays 0 */
+ 	mt76_rmw_field(dev, MT_WPDMA_GLO_CFG,
+-		       MT_WPDMA_GLO_CFG_TX_BT_SIZE_BIT21, 0x1);
++		       MT_WPDMA_GLO_CFG_TX_BT_SIZE_BIT21,
++		       is_mt7626(&dev->mt76) ? 0x0 : 0x1);
+ 
+ 	mt76_rmw_field(dev, MT_WPDMA_GLO_CFG,
+ 		       MT_WPDMA_GLO_CFG_DMA_BURST_SIZE, 0x3);
+@@ -257,18 +285,23 @@ int mt7615_dma_init(struct mt7615_dev *dev)
+ 
+ 	mt76_wr(dev, MT_WPDMA_RST_IDX, ~0);
+ 
++	if (is_mt7626(&dev->mt76))
++		rx_mcu_ring_size = MT7626_RX_MCU_RING_SIZE;
++
+ 	ret = mt7615_init_tx_queues(dev);
+ 	if (ret)
+ 		return ret;
+ 
+ 	/* init rx queues */
+ 	ret = mt76_queue_alloc(dev, &dev->mt76.q_rx[MT_RXQ_MCU], 1,
+-			       MT7615_RX_MCU_RING_SIZE, MT_RX_BUF_SIZE,
++			       rx_mcu_ring_size, MT_RX_BUF_SIZE,
+ 			       MT_RX_RING_BASE);
+ 	if (ret)
+ 		return ret;
+ 
+-	if (!is_mt7615(&dev->mt76))
++	if (is_mt7626(&dev->mt76))
++		rx_ring_size = MT7626_RX_RING_SIZE;
++	else if (!is_mt7615(&dev->mt76))
+ 	    rx_ring_size /= 2;
+ 
+ 	ret = mt76_queue_alloc(dev, &dev->mt76.q_rx[MT_RXQ_MAIN], 0,
+@@ -293,7 +326,7 @@ int mt7615_dma_init(struct mt7615_dev *dev)
+ 	/* enable interrupts for TX/RX rings */
+ 
+ 	mask = MT_INT_RX_DONE_ALL | mt7615_tx_mcu_int_mask(dev);
+-	if (is_mt7663(&dev->mt76))
++	if (is_mt7663(&dev->mt76) || is_mt7626(&dev->mt76))
+ 	    mask |= MT7663_INT_MCU_CMD;
+ 	else
+ 	    mask |= MT_INT_MCU_CMD;
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/eeprom.c b/drivers/net/wireless/mediatek/mt76/mt7615/eeprom.c
+index d4bc7e11e..136744118 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/eeprom.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/eeprom.c
+@@ -77,6 +77,15 @@ static int mt7615_eeprom_load(struct mt7615_dev *dev, u32 addr)
+ 
+ 	BUILD_BUG_ON(MT7615_EEPROM_FULL_SIZE < MT7663_EEPROM_SIZE);
+ 
++	/* The MT7626 calibration partition is 4 KiB and holds no DCOC or DPD
++	 * data. Its efuse block has never been touched by open code.
++	 */
++	if (is_mt7626(&dev->mt76)) {
++		ret = mt76_eeprom_init(&dev->mt76, MT7626_EE_MAX);
++
++		return ret < 0 ? ret : 0;
++	}
++
+ 	ret = mt76_eeprom_init(&dev->mt76, MT7615_EEPROM_FULL_SIZE);
+ 	if (ret < 0)
+ 		return ret;
+@@ -91,6 +100,7 @@ static int mt7615_check_eeprom(struct mt76_dev *dev)
+ 	switch (val) {
+ 	case 0x7615:
+ 	case 0x7622:
++	case 0x7626:
+ 	case 0x7663:
+ 		return 0;
+ 	default:
+@@ -110,6 +120,13 @@ mt7615_eeprom_parse_hw_band_cap(struct mt7615_dev *dev)
+ 		return;
+ 	}
+ 
++	if (is_mt7626(&dev->mt76)) {
++		/* 2.4 GHz on band 0, 5 GHz on band 1, always concurrent */
++		dev->mphy.cap.has_2ghz = true;
++		dev->dbdc_support = true;
++		return;
++	}
++
+ 	if (is_mt7622(&dev->mt76)) {
+ 		/* 2GHz only */
+ 		dev->mphy.cap.has_2ghz = true;
+@@ -148,7 +165,16 @@ static void mt7615_eeprom_parse_hw_cap(struct mt7615_dev *dev)
+ 
+ 	mt7615_eeprom_parse_hw_band_cap(dev);
+ 
+-	if (is_mt7663(&dev->mt76)) {
++	if (is_mt7626(&dev->mt76)) {
++		/* per-band chain counts; both bands have their own chains */
++		u8 path = eeprom[MT7626_EE_PATH];
++
++		max_nss = 3;
++		tx_mask = 0;
++		if (eeprom[MT7626_EE_PATH_VALID] & MT7626_EE_PATH_VALID_BIT)
++			tx_mask = min(FIELD_GET(MT7626_EE_PATH_TX0, path),
++				      FIELD_GET(MT7626_EE_PATH_TX1, path));
++	} else if (is_mt7663(&dev->mt76)) {
+ 		max_nss = 2;
+ 		tx_mask = FIELD_GET(MT_EE_HW_CONF1_TX_MASK,
+ 				    eeprom[MT7663_EE_HW_CONF1]);
+@@ -191,12 +217,28 @@ static int mt7663_eeprom_get_target_power_index(struct mt7615_dev *dev,
+ 	return index + group * 3;
+ }
+ 
++static int mt7626_eeprom_get_target_power_index(struct ieee80211_channel *chan,
++						u8 chain_idx)
++{
++	if (chain_idx > 2)
++		return -EINVAL;
++
++	if (chan->band == NL80211_BAND_2GHZ)
++		return MT7626_EE_TX0_2G_TARGET_POWER + chain_idx * 0x10;
++
++	return MT7626_EE_TX0_5G_G0_TARGET_POWER + chain_idx * 0x70 +
++	       mt7615_get_channel_group(chan->hw_value) * 3;
++}
++
+ int mt7615_eeprom_get_target_power_index(struct mt7615_dev *dev,
+ 					 struct ieee80211_channel *chan,
+ 					 u8 chain_idx)
+ {
+ 	int index;
+ 
++	if (is_mt7626(&dev->mt76))
++		return mt7626_eeprom_get_target_power_index(chan, chain_idx);
++
+ 	if (is_mt7663(&dev->mt76))
+ 		return mt7663_eeprom_get_target_power_index(dev, chan,
+ 							    chain_idx);
+@@ -243,7 +285,7 @@ int mt7615_eeprom_get_power_delta_index(struct mt7615_dev *dev,
+ 					enum nl80211_band band)
+ {
+ 	/* assume the first rate has the highest power offset */
+-	if (is_mt7663(&dev->mt76)) {
++	if (is_mt7663(&dev->mt76) || is_mt7626(&dev->mt76)) {
+ 		if (band == NL80211_BAND_2GHZ)
+ 			return MT_EE_TX0_5G_G0_TARGET_POWER;
+ 		else
+@@ -339,6 +381,12 @@ int mt7615_eeprom_init(struct mt7615_dev *dev, u32 addr)
+ 		return ret;
+ 
+ 	ret = mt7615_check_eeprom(&dev->mt76);
++	if (ret && is_mt7626(&dev->mt76)) {
++		/* never transmit without this unit's own calibration */
++		dev_err(dev->mt76.dev, "no valid calibration data, refusing to start\n");
++		return ret;
++	}
++
+ 	if (ret && dev->mt76.otp.data) {
+ 		memcpy(dev->mt76.eeprom.data, dev->mt76.otp.data,
+ 		       dev->mt76.otp.size);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/eeprom.h b/drivers/net/wireless/mediatek/mt76/mt7615/eeprom.h
+index a67fbb90f..10a899c12 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/eeprom.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/eeprom.h
+@@ -40,12 +40,21 @@ enum mt7615_eeprom_field {
+ 	MT_EE_EXT_PA_5G_TARGET_POWER =		0x0f3,
+ 	MT_EE_TX2_5G_G0_TARGET_POWER =		0x142,
+ 	MT_EE_TX3_5G_G0_TARGET_POWER =		0x16a,
++	/* MT7626: block bases VENDOR; the target power byte inside each
++	 * per-chain block INFERRED from MT7663 (same block sizes)
++	 */
++	MT7626_EE_PATH_VALID =			0x062,
++	MT7626_EE_PATH =			0x063,
++	MT7626_EE_TX0_2G_TARGET_POWER =		0x123,
++	MT7626_EE_TX0_5G_G0_TARGET_POWER =	0x285,
+ 	MT7663_EE_HW_CONF1 =			0x1b0,
+ 	MT7663_EE_TX0_5G_G0_TARGET_POWER =	0x245,
+ 	MT7663_EE_TX1_5G_G0_TARGET_POWER =	0x2b5,
+ 
+ 	MT7615_EE_MAX =				0x3bf,
+ 	MT7622_EE_MAX =				0x3db,
++	MT7626_EE_CAL_MAX =			0x3c0,
++	MT7626_EE_MAX =				0x400,
+ 	MT7663_EE_MAX =				0x600,
+ };
+ 
+@@ -61,6 +70,10 @@ enum mt7615_eeprom_field {
+ 
+ #define MT_EE_HW_CONF1_TX_MASK			GENMASK(2, 0)
+ 
++#define MT7626_EE_PATH_VALID_BIT		BIT(3)
++#define MT7626_EE_PATH_TX0			GENMASK(1, 0)
++#define MT7626_EE_PATH_TX1			GENMASK(5, 4)
++
+ #define MT_EE_NIC_CONF_TSSI_2G			BIT(5)
+ #define MT_EE_NIC_CONF_TSSI_5G			BIT(6)
+ 
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/init.c b/drivers/net/wireless/mediatek/mt76/mt7615/init.c
+index d0d880f8c..c56a94ddc 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/init.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/init.c
+@@ -168,20 +168,27 @@ mt7615_mac_init(struct mt7615_dev *dev)
+ 	mt76_set(dev, MT_WF_RMAC_MIB_TIME0, MT_WF_RMAC_MIB_RXTIME_EN);
+ 	mt76_set(dev, MT_WF_RMAC_MIB_AIRTIME0, MT_WF_RMAC_MIB_RXTIME_EN);
+ 
+-	mt76_wr(dev, MT_DMA_DCR0,
+-		FIELD_PREP(MT_DMA_DCR0_MAX_RX_LEN, 3072) |
+-		MT_DMA_DCR0_RX_VEC_DROP | MT_DMA_DCR0_DAMSDU_EN |
+-		MT_DMA_DCR0_RX_HDR_TRANS_EN);
++	/* MT7626, VENDOR: its code clears exactly these bits when it does not
++	 * use header translation; no translation is fine with mac80211.
++	 */
++	if (is_mt7626(&dev->mt76))
++		mt76_clear(dev, MT_DMA_DCR0, 0x00ec0000);
++	else
++		mt76_wr(dev, MT_DMA_DCR0,
++			FIELD_PREP(MT_DMA_DCR0_MAX_RX_LEN, 3072) |
++			MT_DMA_DCR0_RX_VEC_DROP | MT_DMA_DCR0_DAMSDU_EN |
++			MT_DMA_DCR0_RX_HDR_TRANS_EN);
+ 	/* disable TDLS filtering */
+ 	mt76_clear(dev, MT_WF_PFCR, MT_WF_PFCR_TDLS_EN);
+ 	mt76_set(dev, MT_WF_MIB_SCR0, MT_MIB_SCR0_AGG_CNT_RANGE_EN);
+-	if (is_mt7663(&dev->mt76)) {
++	if (is_mt7663(&dev->mt76) || is_mt7626(&dev->mt76)) {
+ 		mt76_wr(dev, MT_WF_AGG(0x160), 0x5c341c02);
+ 		mt76_wr(dev, MT_WF_AGG(0x164), 0x70708040);
+-	} else {
+-		mt7615_init_mac_chain(dev, 1);
+ 	}
+-	mt7615_mcu_set_rx_hdr_trans_blacklist(dev);
++	if (!is_mt7663(&dev->mt76))
++		mt7615_init_mac_chain(dev, 1);
++	if (!is_mt7626(&dev->mt76))
++		mt7615_mcu_set_rx_hdr_trans_blacklist(dev);
+ }
+ 
+ static void
+@@ -285,7 +292,8 @@ void mt7615_init_txpower(struct mt7615_dev *dev,
+ 	    (MT_EE_RATE_POWER_EN | MT_EE_RATE_POWER_SIGN))
+ 		delta += rate_val & MT_EE_RATE_POWER_MASK;
+ 
+-	if (!is_mt7663(&dev->mt76) && mt7615_ext_pa_enabled(dev, band))
++	if (!is_mt7663(&dev->mt76) && !is_mt7626(&dev->mt76) &&
++	    mt7615_ext_pa_enabled(dev, band))
+ 		target_chains = 1;
+ 	else
+ 		target_chains = n_chains;
+@@ -302,6 +310,16 @@ void mt7615_init_txpower(struct mt7615_dev *dev,
+ 			if (index < 0)
+ 				continue;
+ 
++			/* An offset that is wrong for this chip must not end
++			 * up as extra power.
++			 */
++			if (is_mt7626(&dev->mt76) && eep[index] > 0x3f) {
++				dev_warn_once(dev->mt76.dev,
++					      "implausible target power %02x at %03x, ignored\n",
++					      eep[index], index);
++				continue;
++			}
++
+ 			target_power = max(target_power, eep[index]);
+ 		}
+ 
+@@ -309,7 +327,11 @@ void mt7615_init_txpower(struct mt7615_dev *dev,
+ 							  &limits,
+ 							  target_power);
+ 		target_power += delta;
+-		target_power = DIV_ROUND_UP(target_power, 2);
++		/* never above the calibrated value, not even by half a dB */
++		if (is_mt7626(&dev->mt76))
++			target_power /= 2;
++		else
++			target_power = DIV_ROUND_UP(target_power, 2);
+ 		chan->max_power = min_t(int, chan->max_reg_power,
+ 					target_power);
+ 		chan->orig_mpwr = target_power;
+@@ -319,7 +341,16 @@ EXPORT_SYMBOL_GPL(mt7615_init_txpower);
+ 
+ void mt7615_init_work(struct mt7615_dev *dev)
+ {
+-	mt7615_mcu_set_eeprom(dev);
++	int ret;
++
++	ret = mt7615_mcu_set_eeprom(dev);
++	if (ret && is_mt7626(&dev->mt76)) {
++		/* mt7615_start() refuses to bring an interface up after this */
++		dev_err(dev->mt76.dev, "no calibration in the radio, staying off\n");
++		clear_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
++		return;
++	}
++
+ 	mt7615_mac_init(dev);
+ 	mt7615_phy_init(dev);
+ 	mt76_connac_mcu_del_wtbl_all(&dev->mt76);
+@@ -376,7 +407,12 @@ mt7615_init_wiphy(struct ieee80211_hw *hw)
+ 	hw->sta_data_size = sizeof(struct mt7615_sta);
+ 	hw->vif_data_size = sizeof(struct mt7615_vif);
+ 
+-	if (is_mt7663(&phy->dev->mt76)) {
++	/* mac80211 would queue up to 16 MiB per radio; these boards have 32 */
++	if (is_mt7626(&phy->dev->mt76))
++		wiphy->txq_memory_limit = MT7626_TXQ_MEMORY_LIMIT;
++
++	/* UNKNOWN: radar detection on MT7626, so do not offer DFS channels */
++	if (is_mt7663(&phy->dev->mt76) || is_mt7626(&phy->dev->mt76)) {
+ 		wiphy->iface_combinations = if_comb;
+ 		wiphy->n_iface_combinations = ARRAY_SIZE(if_comb);
+ 	} else {
+@@ -397,13 +433,14 @@ mt7615_init_wiphy(struct ieee80211_hw *hw)
+ 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_SET_SCAN_DWELL);
+ 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_VHT_IBSS);
+ 	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_CAN_REPLACE_PTK0);
+-	if (!is_mt7622(&phy->dev->mt76))
++	if (!is_mt7622(&phy->dev->mt76) && !is_mt7626(&phy->dev->mt76))
+ 		wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_MU_MIMO_AIR_SNIFFER);
+ 
+ 	ieee80211_hw_set(hw, SINGLE_SCAN_ON_ALL_BANDS);
+ 	ieee80211_hw_set(hw, TX_STATUS_NO_AMPDU_LEN);
+ 	ieee80211_hw_set(hw, WANT_MONITOR_VIF);
+-	ieee80211_hw_set(hw, SUPPORTS_RX_DECAP_OFFLOAD);
++	if (!is_mt7626(&phy->dev->mt76))
++		ieee80211_hw_set(hw, SUPPORTS_RX_DECAP_OFFLOAD);
+ 	ieee80211_hw_set(hw, SUPPORTS_VHT_EXT_NSS_BW);
+ 
+ 	if (is_mt7615(&phy->dev->mt76))
+@@ -423,7 +460,9 @@ mt7615_cap_dbdc_enable(struct mt7615_dev *dev)
+ 	dev->mphy.sband_5g.sband.vht_cap.cap &=
+ 			~(IEEE80211_VHT_CAP_SHORT_GI_160 |
+ 			  IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_160_80PLUS80MHZ);
+-	if (dev->chainmask == 0xf)
++	if (is_mt7626(&dev->mt76))
++		dev->mphy.antenna_mask = dev->chainmask;
++	else if (dev->chainmask == 0xf)
+ 		dev->mphy.antenna_mask = dev->chainmask >> 2;
+ 	else
+ 		dev->mphy.antenna_mask = dev->chainmask >> 1;
+@@ -450,6 +489,10 @@ u32 mt7615_reg_map(struct mt7615_dev *dev, u32 addr)
+ {
+ 	u32 base, offset;
+ 
++	/* no remap window: the bus accessors translate every address */
++	if (is_mt7626(&dev->mt76))
++		return addr;
++
+ 	if (is_mt7663(&dev->mt76)) {
+ 		base = addr & MT7663_MCU_PCIE_REMAP_2_BASE;
+ 		offset = addr & MT7663_MCU_PCIE_REMAP_2_OFFSET;
+@@ -531,7 +574,7 @@ int mt7615_register_ext_phy(struct mt7615_dev *dev)
+ 	struct mt76_phy *mphy;
+ 	int i, ret;
+ 
+-	if (!is_mt7615(&dev->mt76))
++	if (!is_mt7615(&dev->mt76) && !is_mt7626(&dev->mt76))
+ 		return -EOPNOTSUPP;
+ 
+ 	if (test_bit(MT76_STATE_RUNNING, &dev->mphy.state))
+@@ -548,7 +591,11 @@ int mt7615_register_ext_phy(struct mt7615_dev *dev)
+ 	phy = mphy->priv;
+ 	phy->dev = dev;
+ 	phy->mt76 = mphy;
+-	mphy->chainmask = dev->chainmask & ~dev->mphy.chainmask;
++	/* VENDOR: band 1 of MT7626 has its own chains, numbered from 0 */
++	if (is_mt7626(&dev->mt76))
++		mphy->chainmask = dev->chainmask;
++	else
++		mphy->chainmask = dev->chainmask & ~dev->mphy.chainmask;
+ 	mphy->antenna_mask = BIT(hweight8(mphy->chainmask)) - 1;
+ 	mt7615_init_wiphy(mphy->hw);
+ 
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mac.c b/drivers/net/wireless/mediatek/mt76/mt7615/mac.c
+index 4f416ebab..13e022690 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mac.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mac.c
+@@ -1179,6 +1179,10 @@ mt7615_mac_wtbl_update_key(struct mt7615_dev *dev, struct mt76_wcid *wcid,
+ 			   struct ieee80211_key_conf *key,
+ 			   enum mt76_cipher_type cipher, u16 cipher_mask)
+ {
++	/* INFERRED for MT7626: the table base, entry size and update registers
++	 * are the vendor's, but its code installs keys with an MCU command and
++	 * never by writing the entry like this.
++	 */
+ 	u32 addr = mt7615_mac_wtbl_addr(dev, wcid->idx) + 30 * 4;
+ 	u8 data[32] = {};
+ 
+@@ -1576,7 +1580,12 @@ static void mt7615_mac_tx_free(struct mt7615_dev *dev, void *data, int len)
+ 	}
+ 
+ 	count = le16_get_bits(free->ctrl, MT_TX_FREE_MSDU_ID_CNT);
+-	if (is_mt7615(&dev->mt76)) {
++	/* VENDOR: the MT7626 handler looks at the report version: 0 means 2-byte
++	 * token entries, anything else 4-byte ones.
++	 */
++	if (is_mt7615(&dev->mt76) ||
++	    (is_mt7626(&dev->mt76) &&
++	     !le32_get_bits(free->txd, MT7626_TX_FREE_VERSION))) {
+ 		__le16 *token = tx_token;
+ 
+ 		if (WARN_ON_ONCE((void *)&token[count] > end))
+@@ -1718,6 +1727,10 @@ void mt7615_mac_set_scs(struct mt7615_phy *phy, bool enable)
+ 	bool ext_phy = phy != &dev->phy;
+ 	u32 reg, mask;
+ 
++	/* UNKNOWN: MT7626 has per-band PHY windows, fields not worked out */
++	if (is_mt7626(&dev->mt76))
++		return;
++
+ 	mt7615_mutex_acquire(dev);
+ 
+ 	if (phy->scs_en == enable)
+@@ -1752,6 +1765,9 @@ void mt7615_mac_enable_nf(struct mt7615_dev *dev, bool ext_phy)
+ {
+ 	u32 rxtd, reg;
+ 
++	if (is_mt7626(&dev->mt76))
++		return;
++
+ 	if (is_mt7663(&dev->mt76))
+ 		reg = MT7663_WF_PHY_R0_PHYMUX_5;
+ 	else
+@@ -1772,6 +1788,9 @@ void mt7615_mac_cca_stats_reset(struct mt7615_phy *phy)
+ 	bool ext_phy = phy != &dev->phy;
+ 	u32 reg;
+ 
++	if (is_mt7626(&dev->mt76))
++		return;
++
+ 	if (is_mt7663(&dev->mt76))
+ 		reg = MT7663_WF_PHY_R0_PHYMUX_5;
+ 	else
+@@ -1886,6 +1905,9 @@ mt7615_phy_get_nf(struct mt7615_dev *dev, int idx)
+ 	u32 reg, val, sum = 0, n = 0;
+ 	int i;
+ 
++	if (is_mt7626(&dev->mt76))
++		return 0;
++
+ 	if (is_mt7663(&dev->mt76))
+ 		reg = MT7663_WF_PHY_RXTD(20);
+ 	else
+@@ -2221,7 +2243,7 @@ int mt7615_dfs_init_radar_detector(struct mt7615_phy *phy)
+ 	enum mt76_dfs_state dfs_state, prev_state;
+ 	int err;
+ 
+-	if (is_mt7663(&dev->mt76))
++	if (is_mt7663(&dev->mt76) || is_mt7626(&dev->mt76))
+ 		return 0;
+ 
+ 	prev_state = phy->mt76->dfs_state;
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mac.h b/drivers/net/wireless/mediatek/mt76/mt7615/mac.h
+index d08fbe64c..4670b8a8f 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mac.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mac.h
+@@ -233,6 +233,7 @@ enum tx_phy_bandwidth {
+ #define MT_TX_RATE_IDX			GENMASK(5, 0)
+ 
+ #define MT_TX_FREE_MSDU_ID_CNT		GENMASK(6, 0)
++#define MT7626_TX_FREE_VERSION		GENMASK(18, 16)
+ 
+ #define MT_TXS0_PID			GENMASK(31, 24)
+ #define MT_TXS0_BA_ERROR		BIT(22)
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/main.c b/drivers/net/wireless/mediatek/mt76/mt7615/main.c
+index 27897d2d1..eb9c754ac 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/main.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/main.c
+@@ -317,6 +317,14 @@ int mt7615_set_channel(struct mt76_phy *mphy)
+ 
+ 	mt7615_mac_reset_counters(phy);
+ 	phy->noise = 0;
++
++	/* VENDOR: on MT7626 the host writes the channel number that every RX
++	 * descriptor then carries. Without it both bands look alike to
++	 * mt7615_mac_fill_rx().
++	 */
++	if (is_mt7626(&dev->mt76))
++		mt76_rmw(dev, MT_CHFREQ(ext_phy), GENMASK(7, 0),
++			 mphy->chandef.chan->hw_value);
+ 	phy->chfreq = mt76_rr(dev, MT_CHFREQ(ext_phy));
+ 
+ out:
+@@ -548,6 +556,10 @@ mt7615_update_mu_group(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 	u8 i, band = mvif->mt76.band_idx;
+ 	u32 *mu;
+ 
++	/* station-side MU-MIMO; the MT7626 table location is unknown */
++	if (is_mt7626(&dev->mt76))
++		return;
++
+ 	mu = (u32 *)info->mu_group.membership;
+ 	for (i = 0; i < WLAN_MEMBERSHIP_LEN / sizeof(*mu); i++) {
+ 		if (is_mt7663(&dev->mt76))
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c b/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c
+index ac831422d..a166b3d22 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mcu.c
+@@ -53,6 +53,10 @@ struct mt7663_fw_buf {
+ #define MT7615_PATCH_ADDRESS		0x80000
+ #define MT7622_PATCH_ADDRESS		0x9c000
+ #define MT7663_PATCH_ADDRESS		0xdc000
++#define MT7626_PATCH_ADDRESS		0x1c000
++
++/* the only scatter size seen working on MT7626 */
++#define MT7626_SCATTER_LEN		960
+ 
+ #define N9_REGION_NUM			2
+ #define CR4_REGION_NUM			1
+@@ -71,6 +75,9 @@ void mt7615_mcu_fill_msg(struct mt7615_dev *dev, struct sk_buff *skb,
+ 
+ 	/* TODO: make dynamic based on msg type */
+ 	dev->mt76.mcu.timeout = 20 * HZ;
++	/* MT7626 calibrates before it answers; the vendor code allows 60 s */
++	if (is_mt7626(&dev->mt76) && cmd == MCU_EXT_CMD(EFUSE_BUFFER_MODE))
++		dev->mt76.mcu.timeout = 65 * HZ;
+ 
+ 	seq = ++dev->mt76.mcu.msg_seq & 0xf;
+ 	if (!seq)
+@@ -168,6 +175,19 @@ int mt7615_mcu_parse_response(struct mt76_dev *mdev, int cmd,
+ 		skb_pull(skb, sizeof(*rxd));
+ 		event = (struct mt76_connac_mcu_uni_event *)skb->data;
+ 		ret = le32_to_cpu(event->status);
++	} else if (is_mt7626(mdev) && cmd == MCU_EXT_CMD(EFUSE_BUFFER_MODE)) {
++		/* same { cid, rsv[3], status } body as the uni event */
++		struct mt76_connac_mcu_uni_event *event;
++
++		if (skb->len < sizeof(*rxd) + sizeof(*event))
++			return -EINVAL;
++
++		event = (struct mt76_connac_mcu_uni_event *)(rxd + 1);
++		if (event->status) {
++			dev_err(mdev->dev, "calibration rejected, status %08x\n",
++				le32_to_cpu(event->status));
++			ret = -EIO;
++		}
+ 	} else if (cmd == MCU_CE_QUERY(REG_READ)) {
+ 		struct mt76_connac_mcu_reg_event *event;
+ 
+@@ -188,7 +208,11 @@ mt7615_mcu_send_message(struct mt76_dev *mdev, struct sk_buff *skb,
+ 	enum mt76_mcuq_id qid;
+ 
+ 	mt7615_mcu_fill_msg(dev, skb, cmd, seq);
+-	if (test_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state))
++	/* MT7626 takes commands on the MCU ring from the start; only firmware
++	 * data goes through the download ring.
++	 */
++	if (test_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state) ||
++	    (is_mt7626(mdev) && cmd != MCU_CMD(FW_SCATTER)))
+ 		qid = MT_MCUQ_WM;
+ 	else
+ 		qid = MT_MCUQ_FWDL;
+@@ -246,6 +270,20 @@ static int mt7615_mcu_drv_pmctrl(struct mt7615_dev *dev)
+ 	u32 addr;
+ 	int err;
+ 
++	/* The soc glue already took ownership, with no doorbell register. */
++	if (is_mt7626(mdev)) {
++		if (mt76_get_field(dev, MT_CONN_HIF_ON_LPCTL,
++				   MT_CFG_LPCR_HOST_FW_OWN)) {
++			dev_err(mdev->dev, "driver own lost\n");
++			return -EIO;
++		}
++
++		clear_bit(MT76_STATE_PM, &mphy->state);
++		pm->stats.last_wake_event = jiffies;
++
++		return 0;
++	}
++
+ 	if (is_mt7663(mdev)) {
+ 		/* Clear firmware own via N9 eint */
+ 		mt76_wr(dev, MT_PCIE_DOORBELL_PUSH, MT_CFG_LPCR_HOST_DRV_OWN);
+@@ -326,7 +364,8 @@ static int mt7615_mcu_fw_pmctrl(struct mt7615_dev *dev)
+ 
+ 	mt7622_trigger_hif_int(dev, true);
+ 
+-	addr = is_mt7663(&dev->mt76) ? MT_CONN_HIF_ON_LPCTL : MT_CFG_LPCR_HOST;
++	addr = is_mt7663(&dev->mt76) || is_mt7626(&dev->mt76) ?
++	       MT_CONN_HIF_ON_LPCTL : MT_CFG_LPCR_HOST;
+ 	mt76_wr(dev, addr, MT_CFG_LPCR_HOST_FW_OWN);
+ 
+ 	if (is_mt7622(&dev->mt76) &&
+@@ -1224,6 +1263,16 @@ int mt7615_mcu_restart(struct mt76_dev *dev)
+ }
+ EXPORT_SYMBOL_GPL(mt7615_mcu_restart);
+ 
++static int mt7615_send_scatter(struct mt7615_dev *dev, const void *data, int len)
++{
++	if (is_mt7626(&dev->mt76))
++		return __mt76_mcu_send_firmware(&dev->mt76, MCU_CMD(FW_SCATTER),
++						data, len, MT7626_SCATTER_LEN);
++
++	return mt76_mcu_send_firmware(&dev->mt76, MCU_CMD(FW_SCATTER), data,
++				      len);
++}
++
+ static int mt7615_load_patch(struct mt7615_dev *dev, u32 addr, const char *name)
+ {
+ 	const struct mt7615_patch_hdr *hdr;
+@@ -1266,8 +1315,7 @@ static int mt7615_load_patch(struct mt7615_dev *dev, u32 addr, const char *name)
+ 		goto out;
+ 	}
+ 
+-	ret = mt76_mcu_send_firmware(&dev->mt76, MCU_CMD(FW_SCATTER),
+-				     fw->data + sizeof(*hdr), len);
++	ret = mt7615_send_scatter(dev, fw->data + sizeof(*hdr), len);
+ 	if (ret) {
+ 		dev_err(dev->mt76.dev, "Failed to send firmware to device\n");
+ 		goto out;
+@@ -1521,7 +1569,8 @@ static int mt7615_mcu_cal_cache_apply(struct mt7615_dev *dev)
+ 
+ static int mt7663_load_n9(struct mt7615_dev *dev, const char *name)
+ {
+-	u32 offset = 0, override_addr = 0, flag = FW_START_DLYCAL;
++	u32 flag = is_mt7626(&dev->mt76) ? 0 : FW_START_DLYCAL;
++	u32 offset = 0, override_addr = 0;
+ 	const struct mt76_connac2_fw_trailer *hdr;
+ 	const struct mt7663_fw_buf *buf;
+ 	const struct firmware *fw;
+@@ -1543,6 +1592,13 @@ static int mt7663_load_n9(struct mt7615_dev *dev, const char *name)
+ 		 hdr->fw_ver, hdr->build_date);
+ 	dev_info(dev->mt76.dev, "Region number: 0x%x\n", hdr->n_region);
+ 
++	if (fw->size < FW_V3_COMMON_TAILER_SIZE +
++		       hdr->n_region * FW_V3_REGION_TAILER_SIZE) {
++		dev_err(dev->mt76.dev, "Invalid firmware trailer\n");
++		ret = -EINVAL;
++		goto out;
++	}
++
+ 	base_addr = fw->data + fw->size - FW_V3_COMMON_TAILER_SIZE;
+ 	for (i = 0; i < hdr->n_region; i++) {
+ 		u32 shift = (hdr->n_region - i) * FW_V3_REGION_TAILER_SIZE;
+@@ -1555,6 +1611,11 @@ static int mt7663_load_n9(struct mt7615_dev *dev, const char *name)
+ 						   buf->feature_set, false);
+ 		addr = le32_to_cpu(buf->img_dest_addr);
+ 		len = le32_to_cpu(buf->img_size);
++		if (len > fw->size - offset) {
++			dev_err(dev->mt76.dev, "Region %d exceeds the file\n", i);
++			ret = -EINVAL;
++			goto out;
++		}
+ 
+ 		ret = mt76_connac_mcu_init_download(&dev->mt76, addr, len,
+ 						    mode);
+@@ -1563,8 +1624,7 @@ static int mt7663_load_n9(struct mt7615_dev *dev, const char *name)
+ 			goto out;
+ 		}
+ 
+-		ret = mt76_mcu_send_firmware(&dev->mt76, MCU_CMD(FW_SCATTER),
+-					     fw->data + offset, len);
++		ret = mt7615_send_scatter(dev, fw->data + offset, len);
+ 		if (ret) {
+ 			dev_err(dev->mt76.dev, "Failed to send firmware\n");
+ 			goto out;
+@@ -1693,6 +1753,44 @@ static int mt7663_load_firmware(struct mt7615_dev *dev)
+ 	return 0;
+ }
+ 
++static int mt7626_load_firmware(struct mt7615_dev *dev)
++{
++	int ret;
++
++	ret = mt76_get_field(dev, MT_CONN_ON_MISC, MT7663_TOP_MISC2_FW_STATE);
++	if (ret != FW_STATE_PWR_ON) {
++		dev_err(dev->mt76.dev, "firmware state %d, expected %d\n", ret,
++			FW_STATE_PWR_ON);
++		return -EIO;
++	}
++
++	mt76_set(dev, MT_WPDMA_GLO_CFG, MT_WPDMA_GLO_CFG_BYPASS_TX_SCH);
++
++	ret = mt7615_load_patch(dev, MT7626_PATCH_ADDRESS, MT7626_ROM_PATCH);
++	if (ret)
++		goto out;
++
++	/* STA_REC with nested WTBL entries, as the vendor code builds them */
++	dev->fw_ver = MT7615_FIRMWARE_V2;
++	dev->mcu_ops = &sta_update_ops;
++
++	ret = mt7663_load_n9(dev, MT7626_FIRMWARE_N9);
++	if (ret)
++		goto out;
++
++	if (!mt76_poll_msec(dev, MT_CONN_ON_MISC, MT7663_TOP_MISC2_FW_STATE,
++			    FIELD_PREP(MT7663_TOP_MISC2_FW_STATE, 3), 2000)) {
++		dev_err(dev->mt76.dev, "firmware did not start, state %08x\n",
++			mt76_rr(dev, MT_CONN_ON_MISC));
++		ret = -EIO;
++	}
++
++out:
++	mt76_clear(dev, MT_WPDMA_GLO_CFG, MT_WPDMA_GLO_CFG_BYPASS_TX_SCH);
++
++	return ret;
++}
++
+ int mt7615_mcu_init(struct mt7615_dev *dev)
+ {
+ 	static const struct mt76_mcu_ops mt7615_mcu_ops = {
+@@ -1715,6 +1813,9 @@ int mt7615_mcu_init(struct mt7615_dev *dev)
+ 	case 0x7663:
+ 		ret = mt7663_load_firmware(dev);
+ 		break;
++	case 0x7626:
++		ret = mt7626_load_firmware(dev);
++		break;
+ 	default:
+ 		ret = mt7615_load_firmware(dev);
+ 		break;
+@@ -1726,7 +1827,8 @@ int mt7615_mcu_init(struct mt7615_dev *dev)
+ 	dev_dbg(dev->mt76.dev, "Firmware init done\n");
+ 	set_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
+ 
+-	if (dev->dbdc_support) {
++	/* the vendor code never sends this command on MT7626 */
++	if (dev->dbdc_support && !is_mt7626(&dev->mt76)) {
+ 		ret = mt7615_mcu_cal_cache_apply(dev);
+ 		if (ret)
+ 			return ret;
+@@ -1738,8 +1840,11 @@ EXPORT_SYMBOL_GPL(mt7615_mcu_init);
+ 
+ void mt7615_mcu_exit(struct mt7615_dev *dev)
+ {
+-	mt7615_mcu_restart(&dev->mt76);
+-	mt7615_mcu_set_fw_ctrl(dev);
++	/* the MT7626 glue holds the MCU in reset instead */
++	if (!is_mt7626(&dev->mt76)) {
++		mt7615_mcu_restart(&dev->mt76);
++		mt7615_mcu_set_fw_ctrl(dev);
++	}
+ 	skb_queue_purge(&dev->mt76.mcu.res_q);
+ }
+ EXPORT_SYMBOL_GPL(mt7615_mcu_exit);
+@@ -1767,6 +1872,11 @@ int mt7615_mcu_set_eeprom(struct mt7615_dev *dev)
+ 		req_hdr.content_format = 1;
+ 		offset = MT_EE_CHIP_ID;
+ 		break;
++	case 0x7626:
++		eep_len = MT7626_EE_MAX;
++		req_hdr.content_format = 1;
++		offset = MT_EE_CHIP_ID;
++		break;
+ 	default:
+ 		eep_len = MT7615_EE_MAX - MT_EE_NIC_CONF_0;
+ 		offset = MT_EE_NIC_CONF_0;
+@@ -1781,6 +1891,10 @@ int mt7615_mcu_set_eeprom(struct mt7615_dev *dev)
+ 
+ 	skb_put_data(skb, &req_hdr, sizeof(req_hdr));
+ 	skb_put_data(skb, eep + offset, eep_len);
++	/* past the calibration data; the vendor code sends zeroes here */
++	if (is_mt7626(&dev->mt76))
++		memset(skb->data + sizeof(req_hdr) + MT7626_EE_CAL_MAX, 0,
++		       MT7626_EE_MAX - MT7626_EE_CAL_MAX);
+ 
+ 	return mt76_mcu_skb_send_msg(&dev->mt76, skb,
+ 				     MCU_EXT_CMD(EFUSE_BUFFER_MODE), true);
+@@ -2079,13 +2193,22 @@ static void mt7615_mcu_set_txpower_sku(struct mt7615_phy *phy, u8 *sku)
+ 		return;
+ 	}
+ 
+-	for (i = 0; i < MT_SKU_1SS_DELTA; i++)
++	for (i = 0; i < MT_SKU_1SS_DELTA; i++) {
+ 		sku[i] = limits_array[sku_mapping[i]];
+ 
++		/* Whether MT7626 reads these as signed is unknown. A negative
++		 * limit (no power level set yet) must not turn into a huge one,
++		 * and 0x3f is the highest value the vendor code uses.
++		 */
++		if (is_mt7626(mphy->dev))
++			sku[i] = clamp_t(int, (s8)sku[i], 0, 0x3f);
++	}
++
+ 	for (i = 0; i < 4; i++) {
+ 		int delta = 0;
+ 
+-		if (i < n_chains - 1)
++		/* no extra allowance for fewer streams on MT7626, as vendor */
++		if (i < n_chains - 1 && !is_mt7626(mphy->dev))
+ 			delta = mt76_tx_power_nss_delta(n_chains) -
+ 				mt76_tx_power_nss_delta(i + 1);
+ 		sku[MT_SKU_1SS_DELTA + i] = delta;
+@@ -2153,6 +2276,16 @@ int mt7615_mcu_set_chan_info(struct mt7615_phy *phy, int cmd)
+ 	else
+ 		req.switch_reason = CH_SWITCH_NORMAL;
+ 
++	/* UNKNOWN: which channel_band the vendor passes on 5 GHz; 0 is sent */
++	if (is_mt7626(&dev->mt76)) {
++		/* 0 without a second segment, as the vendor code sends it */
++		if (!freq2)
++			req.center_chan2 = 0;
++		/* a stream count here, a chain mask only for SET_RX_PATH */
++		if (cmd == MCU_EXT_CMD(CHANNEL_SWITCH))
++			req.rx_streams_mask = hweight8(phy->mt76->chainmask);
++	}
++
+ 	req.band_idx = phy != &dev->phy;
+ 	req.bw = mt7615_mcu_chan_bw(chandef);
+ 
+@@ -2210,9 +2343,10 @@ int mt7615_mcu_set_sku_en(struct mt7615_phy *phy, bool enable)
+ 		.sku_enable = enable,
+ 	};
+ 
++	/* VENDOR: MT7626 is not asked for a reply to this one */
+ 	return mt76_mcu_send_msg(&dev->mt76,
+ 				 MCU_EXT_CMD(TX_POWER_FEATURE_CTRL),
+-				 &req, sizeof(req), true);
++				 &req, sizeof(req), !is_mt7626(&dev->mt76));
+ }
+ 
+ static int mt7615_find_freq_idx(const u16 *freqs, int n_freqs, u16 cur)
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mmio.c b/drivers/net/wireless/mediatek/mt76/mt7615/mmio.c
+index dbb2c8240..d2f38ce2a 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mmio.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mmio.c
+@@ -63,6 +63,35 @@ const u32 mt7663e_reg_map[] = {
+ 	[MT_EFUSE_ADDR_BASE]	= 0x78011000,
+ };
+ 
++/* From the global-to-host table of the vendor firmware. ARB differs from
++ * mt7663e_reg_map: there it is 0x20c00, here the vendor code uses 0x23000.
++ * PCIE_REMAP_* do not exist on the SoC bus, see mt7626_reg_addr().
++ */
++const u32 mt7626_reg_map[] = {
++	[MT_TOP_CFG_BASE]	= 0x01000,	/* unproven, unused */
++	[MT_HW_BASE]		= 0x02000,
++	[MT_DMA_SHDL_BASE]	= 0x06000,
++	[MT_HIF_BASE]		= 0x04000,
++	[MT_CSR_BASE]		= 0x07000,
++	[MT_PLE_BASE]		= 0x08000,
++	[MT_PSE_BASE]		= 0x0c000,
++	[MT_PP_BASE]            = 0x0e000,
++	[MT_CFG_BASE]		= 0x20000,
++	[MT_AGG_BASE]		= 0x22000,
++	[MT_ARB_BASE]		= 0x23000,
++	[MT_TMAC_BASE]		= 0x24000,
++	[MT_RMAC_BASE]		= 0x25000,
++	[MT_DMA_BASE]		= 0x27000,
++	[MT_PF_BASE]		= 0x28000,
++	[MT_WTBL_BASE_ON]	= 0x29000,
++	[MT_WTBL_BASE_OFF]	= 0x29800,
++	[MT_LPON_BASE]		= 0x2b000,
++	[MT_MIB_BASE]		= 0x2d000,
++	[MT_WTBL_BASE_ADDR]	= 0x30000,
++	[MT_TOP_MISC_BASE]	= 0xc0000,
++	[MT_EFUSE_ADDR_BASE]	= 0x81070000,	/* never accessed */
++};
++
+ static void
+ mt7615_rx_poll_complete(struct mt76_dev *mdev, enum mt76_rxq_id q)
+ {
+@@ -114,7 +143,7 @@ static void mt7615_irq_tasklet(struct tasklet_struct *t)
+ 	if (!(intr & (MT_INT_MCU_CMD | MT7663_INT_MCU_CMD)))
+ 		return;
+ 
+-	if (is_mt7663(&dev->mt76)) {
++	if (is_mt7663(&dev->mt76) || is_mt7626(&dev->mt76)) {
+ 		mcu_int = mt76_rr(dev, MT_MCU2HOST_INT_STATUS);
+ 		mcu_int &= MT7663_MCU_CMD_ERROR_MASK;
+ 		mt76_wr(dev, MT_MCU2HOST_INT_STATUS, mcu_int);
+@@ -136,6 +165,9 @@ static u32 __mt7615_reg_addr(struct mt7615_dev *dev, u32 addr)
+ 	if (addr < 0x100000)
+ 		return addr;
+ 
++	if (is_mt7626(&dev->mt76))
++		return mt7626_reg_addr(&dev->mt76, addr);
++
+ 	return mt7615_reg_map(dev, addr);
+ }
+ 
+@@ -144,6 +176,9 @@ static u32 mt7615_rr(struct mt76_dev *mdev, u32 offset)
+ 	struct mt7615_dev *dev = container_of(mdev, struct mt7615_dev, mt76);
+ 	u32 addr = __mt7615_reg_addr(dev, offset);
+ 
++	if (addr == MT7626_REG_INVALID)
++		return 0;
++
+ 	return dev->bus_ops->rr(mdev, addr);
+ }
+ 
+@@ -152,6 +187,9 @@ static void mt7615_wr(struct mt76_dev *mdev, u32 offset, u32 val)
+ 	struct mt7615_dev *dev = container_of(mdev, struct mt7615_dev, mt76);
+ 	u32 addr = __mt7615_reg_addr(dev, offset);
+ 
++	if (addr == MT7626_REG_INVALID)
++		return;
++
+ 	dev->bus_ops->wr(mdev, addr, val);
+ }
+ 
+@@ -160,6 +198,9 @@ static u32 mt7615_rmw(struct mt76_dev *mdev, u32 offset, u32 mask, u32 val)
+ 	struct mt7615_dev *dev = container_of(mdev, struct mt7615_dev, mt76);
+ 	u32 addr = __mt7615_reg_addr(dev, offset);
+ 
++	if (addr == MT7626_REG_INVALID)
++		return 0;
++
+ 	return dev->bus_ops->rmw(mdev, addr, mask, val);
+ }
+ 
+@@ -184,6 +225,8 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
+ 		.update_survey = mt7615_update_channel,
+ 		.set_channel = mt7615_set_channel,
+ 	};
++	bool is_7626 = IS_ENABLED(CONFIG_MT7626_WMAC) && map == mt7626_reg_map;
++	struct mt76_driver_ops *drv;
+ 	struct mt76_bus_ops *bus_ops;
+ 	struct ieee80211_ops *ops;
+ 	struct mt7615_dev *dev;
+@@ -194,7 +237,14 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
+ 	if (!ops)
+ 		return -ENOMEM;
+ 
+-	mdev = mt76_alloc_device(pdev, sizeof(*dev), ops, &drv_ops);
++	drv = devm_kmemdup(pdev, &drv_ops, sizeof(drv_ops), GFP_KERNEL);
++	if (!drv)
++		return -ENOMEM;
++
++	if (is_7626)
++		drv->token_size = MT7626_TOKEN_SIZE;
++
++	mdev = mt76_alloc_device(pdev, sizeof(*dev), ops, drv);
+ 	if (!mdev)
+ 		return -ENOMEM;
+ 
+@@ -206,6 +256,14 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
+ 	dev->ops = ops;
+ 	mdev->rev = (mt76_rr(dev, MT_HW_CHIPID) << 16) |
+ 		    (mt76_rr(dev, MT_HW_REV) & 0xff);
++	if (is_7626) {
++		/* What MT_HW_CHIPID reads on this SoC has not been observed.
++		 * The soc glue has already checked the ids that are known.
++		 */
++		dev_info(mdev->dev, "HW_CHIPID reads %08x, HW_REV %08x\n",
++			 mt76_rr(dev, MT_HW_CHIPID), mt76_rr(dev, MT_HW_REV));
++		mdev->rev = (0x7626 << 16) | (mt76_rr(dev, MT_HW_REV) & 0xff);
++	}
+ 	dev_dbg(mdev->dev, "ASIC revision: %04x\n", mdev->rev);
+ 
+ 	dev->bus_ops = dev->mt76.bus;
+@@ -247,26 +305,46 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
+ 
+ static int __init mt7615_init(void)
+ {
+-	int ret;
++	int ret = 0;
+ 
+-	ret = pci_register_driver(&mt7615_pci_driver);
+-	if (ret)
+-		return ret;
++	if (IS_ENABLED(CONFIG_PCI)) {
++		ret = pci_register_driver(&mt7615_pci_driver);
++		if (ret)
++			return ret;
++	}
+ 
+ 	if (IS_ENABLED(CONFIG_MT7622_WMAC)) {
+ 		ret = platform_driver_register(&mt7622_wmac_driver);
+ 		if (ret)
+-			pci_unregister_driver(&mt7615_pci_driver);
++			goto err_pci;
++	}
++
++	if (IS_ENABLED(CONFIG_MT7626_WMAC)) {
++		ret = platform_driver_register(&mt7626_wmac_driver);
++		if (ret)
++			goto err_mt7622;
+ 	}
+ 
++	return 0;
++
++err_mt7622:
++	if (IS_ENABLED(CONFIG_MT7622_WMAC))
++		platform_driver_unregister(&mt7622_wmac_driver);
++err_pci:
++	if (IS_ENABLED(CONFIG_PCI))
++		pci_unregister_driver(&mt7615_pci_driver);
++
+ 	return ret;
+ }
+ 
+ static void __exit mt7615_exit(void)
+ {
++	if (IS_ENABLED(CONFIG_MT7626_WMAC))
++		platform_driver_unregister(&mt7626_wmac_driver);
+ 	if (IS_ENABLED(CONFIG_MT7622_WMAC))
+ 		platform_driver_unregister(&mt7622_wmac_driver);
+-	pci_unregister_driver(&mt7615_pci_driver);
++	if (IS_ENABLED(CONFIG_PCI))
++		pci_unregister_driver(&mt7615_pci_driver);
+ }
+ 
+ module_init(mt7615_init);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h b/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h
+index aac748fee..815e77773 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt7615.h
+@@ -32,6 +32,18 @@
+ #define MT7615_RX_RING_SIZE		1024
+ #define MT7615_RX_MCU_RING_SIZE		512
+ 
++/* MT7626 boards have 32 MiB of RAM in total. The hardware takes any ring size
++ * (the vendor firmware uses 512); these are chosen for the memory budget.
++ */
++#define MT7626_TX_RING_SIZE		256
++#define MT7626_TX_MGMT_RING_SIZE	64
++#define MT7626_TX_MCU_RING_SIZE		32
++#define MT7626_TX_FWDL_RING_SIZE	32
++#define MT7626_RX_RING_SIZE		256
++#define MT7626_RX_MCU_RING_SIZE		128
++#define MT7626_TOKEN_SIZE		512
++#define MT7626_TXQ_MEMORY_LIMIT		SZ_1M	/* per radio */
++
+ #define MT7615_DRV_OWN_RETRY_COUNT	10
+ 
+ #define MT7615_FIRMWARE_CR4		"mediatek/mt7615_cr4.bin"
+@@ -41,6 +53,13 @@
+ #define MT7622_FIRMWARE_N9		"mediatek/mt7622_n9.bin"
+ #define MT7622_ROM_PATCH		"mediatek/mt7622_rom_patch.bin"
+ 
++#define MT7626_FIRMWARE_N9		"mediatek/mt7626_n9.bin"
++#define MT7626_ROM_PATCH		"mediatek/mt7626_rom_patch.bin"
++#define MT7626_EMI_MCU			"mediatek/mt7626_mcu_emi.bin"
++#define MT7626_EMI_WIFI			"mediatek/mt7626_wifi_emi.bin"
++#define MT7626_EMI_ILM			"mediatek/mt7626_iemi.bin"
++#define MT7626_EMI_DLM			"mediatek/mt7626_demi.bin"
++
+ #define MT7615_FIRMWARE_V1		1
+ #define MT7615_FIRMWARE_V2		2
+ #define MT7615_FIRMWARE_V3		3
+@@ -352,9 +371,11 @@ extern struct ieee80211_rate mt7615_rates[12];
+ extern const struct ieee80211_ops mt7615_ops;
+ extern const u32 mt7615e_reg_map[__MT_BASE_MAX];
+ extern const u32 mt7663e_reg_map[__MT_BASE_MAX];
++extern const u32 mt7626_reg_map[__MT_BASE_MAX];
+ extern const u32 mt7663_usb_sdio_reg_map[__MT_BASE_MAX];
+ extern struct pci_driver mt7615_pci_driver;
+ extern struct platform_driver mt7622_wmac_driver;
++extern struct platform_driver mt7626_wmac_driver;
+ extern const struct mt76_testmode_ops mt7615_testmode_ops;
+ 
+ #ifdef CONFIG_MT7622_WMAC
+@@ -366,6 +387,20 @@ static inline int mt7622_wmac_init(struct mt7615_dev *dev)
+ }
+ #endif
+ 
++#ifdef CONFIG_MT7626_WMAC
++u32 mt7626_reg_addr(struct mt76_dev *mdev, u32 addr);
++void mt7626_wmac_stop(struct mt7615_dev *dev);
++#else
++static inline void mt7626_wmac_stop(struct mt7615_dev *dev)
++{
++}
++
++static inline u32 mt7626_reg_addr(struct mt76_dev *mdev, u32 addr)
++{
++	return addr;
++}
++#endif
++
+ int mt7615_thermal_init(struct mt7615_dev *dev);
+ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
+ 		      int irq, const u32 *map);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt7626.c b/drivers/net/wireless/mediatek/mt76/mt7615/mt7626.c
+new file mode 100644
+index 000000000..5e667b560
+--- /dev/null
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt7626.c
+@@ -0,0 +1,537 @@
++// SPDX-License-Identifier: ISC
++/* MT7626 on-SoC WMAC: power-on, EMI images and register translation.
++ *
++ * How each fact is known is written next to it:
++ *   PROVEN    done this way by the Archer C80 v1 open port on real hardware
++ *   VENDOR    read from the vendor firmware's machine code, not run by us
++ *   INFERRED  follows from a related chip; may be wrong
++ *
++ * The rest of the driver uses the same words where it treats MT7626 apart.
++ * The rule for everything that is not PROVEN: check, log and stop.
++ */
++
++#include <linux/delay.h>
++#include <linux/firmware.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_reserved_mem.h>
++#include <linux/platform_device.h>
++#include <linux/sizes.h>
++#include "mt7615.h"
++#include "regs.h"
++#include "mt7626_map.h"
++
++/* offsets inside the 1 MiB connectivity window (all PROVEN) */
++#define MT7626_CONN_BOOT_CLK		0x01130
++#define MT7626_CONN_BOOT_CLK_EN		BIT(0)
++#define MT7626_CONN_HW_ID0		0x02000
++#define MT7626_CONN_HW_ID1		0x02004
++#define MT7626_CONN_HW_ID		0x8a00
++#define MT7626_CONN_BOOT_CTRL		0x02150
++#define MT7626_CONN_BOOT_CTRL_EN	(BIT(21) | BIT(15) | BIT(0))
++#define MT7626_CONN_BOOT_MARK		0x02600
++#define MT7626_CONN_BOOT_MARK_READY	0x1d1e
++#define MT7626_CONN_ID			0xb1010
++#define MT7626_CONN_ID_VAL		0x10040101
++#define MT7626_CONN_REV			0xb101c
++#define MT7626_CONN_REV_MASK		GENMASK(3, 0)
++
++#define MT7626_INT_MASK			0x04204
++#define MT7626_GLO_CFG			0x04208
++#define MT7626_GLO_DMA_EN		(BIT(2) | BIT(0))
++#define MT7626_GLO_DMA_ANY		GENMASK(3, 0)
++#define MT7626_TX_RING_CNT(n)		(0x04304 + (n) * 16)
++#define MT7626_RX_RING_CNT(n)		(0x04404 + (n) * 16)
++#define MT7626_LPCTL			0x07000
++
++/* other SoC blocks */
++#define MT7626_TOPCK_CONN_EN		GENMASK(3, 2)	/* at +0x0 */
++#define MT7626_RGU_SWRST		0x18
++#define MT7626_RGU_SWRST_KEY		0x88000000
++#define MT7626_RGU_SWRST_KEY_MASK	GENMASK(31, 24)
++#define MT7626_RGU_SWRST_CONN_MCU	BIT(12)
++
++/* The firmware is linked to run from the bottom of DRAM. */
++#define MT7626_EMI_BASE			0x40000000
++#define MT7626_EMI_SIZE			SZ_2M
++
++enum mt7626_block {
++	MT7626_CONN,
++	MT7626_INFRACFG,
++	MT7626_SCPSYS,
++	MT7626_TOPCKGEN,
++	MT7626_TOPRGU,
++	__MT7626_BLOCK_MAX,
++};
++
++static const char * const mt7626_block_name[__MT7626_BLOCK_MAX] = {
++	[MT7626_CONN]		= "conn",
++	[MT7626_INFRACFG]	= "infracfg",
++	[MT7626_SCPSYS]		= "scpsys",
++	[MT7626_TOPCKGEN]	= "topckgen",
++	[MT7626_TOPRGU]		= "toprgu",
++};
++
++struct mt7626_soc {
++	struct device *dev;
++	void __iomem *base[__MT7626_BLOCK_MAX];
++	void __iomem *emi;
++	bool mcu_released;
++	bool ready;
++};
++
++struct mt7626_emi_image {
++	const char *name;
++	u32 offset;
++	u32 max_len;
++	u32 tested_len;
++};
++
++/* PROVEN: offsets and order. The first pair goes in before the MCU leaves
++ * reset, the second pair after the host owns the interface.
++ */
++static const struct mt7626_emi_image mt7626_boot_images[] = {
++	{ MT7626_EMI_MCU,  0x000000, 0x043000,  72096 },
++	{ MT7626_EMI_WIFI, 0x043000, 0x032000, 169240 },
++};
++
++static const struct mt7626_emi_image mt7626_main_images[] = {
++	{ MT7626_EMI_ILM,  0x075000, 0x0d1800, 395008 },
++	{ MT7626_EMI_DLM,  0x146800, 0x0b9800, 119036 },
++};
++
++struct mt7626_power_check {
++	enum mt7626_block block;
++	u32 reg;
++	u32 mask;
++	u32 val;
++};
++
++/* PROVEN: state the vendor bootloader leaves behind and that the radio needs.
++ * Nothing here is written. If one of these differs, the boot loader did not
++ * power the connectivity domain and this driver does not know how to.
++ */
++static const struct mt7626_power_check mt7626_power_checks[] = {
++	{ MT7626_INFRACFG, 0x220, 0x00008104, 0x00000000 },
++	{ MT7626_INFRACFG, 0x228, 0x00008104, 0x00000000 },
++	{ MT7626_INFRACFG, 0x230, 0x00000007, 0x00000000 },
++	{ MT7626_INFRACFG, 0x238, 0x00000007, 0x00000000 },
++	{ MT7626_INFRACFG, 0x370, 0x00000fff, 0x00000040 },
++	{ MT7626_SCPSYS,   0x000, 0x00000001, 0x00000001 },
++	{ MT7626_SCPSYS,   0x608, 0x20800000, 0x20800000 },
++	{ MT7626_SCPSYS,   0x60c, 0x07000000, 0x07000000 },
++	{ MT7626_SCPSYS,   0x610, 0x07000000, 0x07000000 },
++	/* connectivity MCU held in reset, connectivity block not */
++	{ MT7626_TOPRGU,   MT7626_RGU_SWRST, 0x00001200, 0x00001000 },
++};
++
++static u32 mt7626_rd(struct mt7626_soc *soc, enum mt7626_block block, u32 reg)
++{
++	return readl(soc->base[block] + reg);
++}
++
++static void mt7626_wr(struct mt7626_soc *soc, enum mt7626_block block, u32 reg,
++		      u32 val)
++{
++	writel(val, soc->base[block] + reg);
++}
++
++u32 mt7626_reg_addr(struct mt76_dev *mdev, u32 addr)
++{
++	u32 ret = mt7626_map_addr(addr);
++
++	if (ret == MT7626_REG_INVALID)
++		dev_warn_ratelimited(mdev->dev,
++				     "register %08x has no known window, access dropped\n",
++				     addr);
++
++	return ret;
++}
++
++static int mt7626_set_mcu_reset(struct mt7626_soc *soc, bool hold)
++{
++	u32 val = mt7626_rd(soc, MT7626_TOPRGU, MT7626_RGU_SWRST);
++
++	val &= ~(MT7626_RGU_SWRST_KEY_MASK | MT7626_RGU_SWRST_CONN_MCU);
++	val |= MT7626_RGU_SWRST_KEY;
++	if (hold)
++		val |= MT7626_RGU_SWRST_CONN_MCU;
++	mt7626_wr(soc, MT7626_TOPRGU, MT7626_RGU_SWRST, val);
++
++	val = mt7626_rd(soc, MT7626_TOPRGU, MT7626_RGU_SWRST);
++	if (!!(val & MT7626_RGU_SWRST_CONN_MCU) != hold) {
++		dev_err(soc->dev, "MCU reset did not change (%08x)\n", val);
++		return -EIO;
++	}
++
++	return 0;
++}
++
++static void mt7626_soc_stop(struct mt7626_soc *soc)
++{
++	u32 val;
++
++	if (!soc->mcu_released)
++		return;
++
++	if (soc->ready) {
++		mt7626_wr(soc, MT7626_CONN, MT7626_INT_MASK, 0);
++		val = mt7626_rd(soc, MT7626_CONN, MT7626_GLO_CFG);
++		mt7626_wr(soc, MT7626_CONN, MT7626_GLO_CFG,
++			  val & ~MT7626_GLO_DMA_EN);
++	}
++
++	if (!mt7626_set_mcu_reset(soc, true))
++		soc->mcu_released = false;
++	soc->ready = false;
++	usleep_range(2000, 3000);
++}
++
++static void mt7626_soc_release(struct device *dev, void *res)
++{
++	mt7626_soc_stop(res);
++}
++
++/* Stop the MCU before the rings it may still use are freed. */
++void mt7626_wmac_stop(struct mt7615_dev *dev)
++{
++	struct mt7626_soc *soc;
++
++	soc = devres_find(dev->mt76.dev, mt7626_soc_release, NULL, NULL);
++	if (soc)
++		mt7626_soc_stop(soc);
++}
++
++static int mt7626_check_power(struct mt7626_soc *soc)
++{
++	u32 val, id0, id1;
++	int i, bad = 0;
++
++	for (i = 0; i < ARRAY_SIZE(mt7626_power_checks); i++) {
++		const struct mt7626_power_check *c = &mt7626_power_checks[i];
++
++		val = mt7626_rd(soc, c->block, c->reg);
++		if ((val & c->mask) == c->val)
++			continue;
++
++		dev_err(soc->dev, "%s+%03x is %08x, need %08x under mask %08x\n",
++			mt7626_block_name[c->block], c->reg, val, c->val,
++			c->mask);
++		bad++;
++	}
++
++	/* The block does not answer without power, so do not touch it then. */
++	if (bad)
++		return -ENODEV;
++
++	val = mt7626_rd(soc, MT7626_CONN, MT7626_CONN_ID);
++	id0 = mt7626_rd(soc, MT7626_CONN, MT7626_CONN_HW_ID0);
++	id1 = mt7626_rd(soc, MT7626_CONN, MT7626_CONN_HW_ID1);
++	dev_info(soc->dev, "conn id %08x rev %08x, hw id %08x %08x\n", val,
++		 mt7626_rd(soc, MT7626_CONN, MT7626_CONN_REV), id0, id1);
++
++	if (val != MT7626_CONN_ID_VAL ||
++	    (mt7626_rd(soc, MT7626_CONN, MT7626_CONN_REV) &
++	     MT7626_CONN_REV_MASK) ||
++	    (id0 & 0xffff) != MT7626_CONN_HW_ID ||
++	    (id1 & 0xffff) != MT7626_CONN_HW_ID) {
++		dev_err(soc->dev, "unknown radio revision, not starting it\n");
++		return -ENODEV;
++	}
++
++	if (mt7626_rd(soc, MT7626_CONN, MT7626_CONN_BOOT_MARK) ==
++	    MT7626_CONN_BOOT_MARK_READY) {
++		dev_err(soc->dev, "MCU already ran since power-on, power cycle needed\n");
++		return -EBUSY;
++	}
++
++	return 0;
++}
++
++static int mt7626_load_emi(struct mt7626_soc *soc,
++			   const struct mt7626_emi_image *img)
++{
++	const struct firmware *fw;
++	size_t pos, len;
++	u8 buf[64];
++	int ret;
++
++	ret = request_firmware(&fw, img->name, soc->dev);
++	if (ret) {
++		dev_err(soc->dev, "%s missing (%d): extract it from the vendor update\n",
++			img->name, ret);
++		return ret;
++	}
++
++	if (!fw->size || fw->size > img->max_len ||
++	    img->offset + fw->size > MT7626_EMI_SIZE) {
++		dev_err(soc->dev, "%s: bad size %zu\n", img->name, fw->size);
++		ret = -EINVAL;
++		goto out;
++	}
++
++	if (fw->size != img->tested_len)
++		dev_warn(soc->dev, "%s: %zu bytes, only %u was ever tested\n",
++			 img->name, fw->size, img->tested_len);
++
++	memcpy_toio(soc->emi + img->offset, fw->data, fw->size);
++	wmb(); /* the MCU must see the whole image */
++
++	for (pos = 0; pos < fw->size; pos += len) {
++		len = min(sizeof(buf), fw->size - pos);
++		memcpy_fromio(buf, soc->emi + img->offset + pos, len);
++		if (memcmp(buf, fw->data + pos, len)) {
++			dev_err(soc->dev, "%s: read-back differs near %zx\n",
++				img->name, pos);
++			ret = -EIO;
++			goto out;
++		}
++	}
++
++out:
++	release_firmware(fw);
++
++	return ret;
++}
++
++static int mt7626_set_bits(struct mt7626_soc *soc, enum mt7626_block block,
++			   u32 reg, u32 bits)
++{
++	u32 val = mt7626_rd(soc, block, reg);
++
++	mt7626_wr(soc, block, reg, val | bits);
++	val = mt7626_rd(soc, block, reg);
++	if ((val & bits) == bits)
++		return 0;
++
++	dev_err(soc->dev, "%s+%05x: bits %08x did not stick (%08x)\n",
++		mt7626_block_name[block], reg, bits, val);
++
++	return -EIO;
++}
++
++static int mt7626_boot_mcu(struct mt7626_soc *soc)
++{
++	u32 val;
++	int ret;
++
++	ret = mt7626_set_bits(soc, MT7626_CONN, MT7626_CONN_BOOT_CTRL,
++			      MT7626_CONN_BOOT_CTRL_EN);
++	if (ret)
++		return ret;
++
++	ret = mt7626_set_bits(soc, MT7626_CONN, MT7626_CONN_BOOT_CLK,
++			      MT7626_CONN_BOOT_CLK_EN);
++	if (ret)
++		return ret;
++
++	ret = mt7626_set_bits(soc, MT7626_TOPCKGEN, 0, MT7626_TOPCK_CONN_EN);
++	if (ret)
++		return ret;
++
++	soc->mcu_released = true;
++	ret = mt7626_set_mcu_reset(soc, false);
++	if (ret)
++		return ret;
++
++	ret = readl_poll_timeout(soc->base[MT7626_CONN] + MT7626_CONN_BOOT_MARK,
++				 val, val == MT7626_CONN_BOOT_MARK_READY,
++				 1000, 2000000);
++	if (ret) {
++		dev_err(soc->dev, "MCU did not boot, marker %08x\n", val);
++		return ret;
++	}
++
++	/* PROVEN: an ownership request right after the marker is lost */
++	msleep(20);
++
++	val = mt7626_rd(soc, MT7626_CONN, MT7626_LPCTL);
++	if (val == U32_MAX) {
++		dev_err(soc->dev, "ownership register does not answer\n");
++		return -EIO;
++	}
++
++	if (val & MT_CFG_LPCR_HOST_FW_OWN)
++		mt7626_wr(soc, MT7626_CONN, MT7626_LPCTL,
++			  MT_CFG_LPCR_HOST_DRV_OWN);
++
++	ret = readl_poll_timeout(soc->base[MT7626_CONN] + MT7626_LPCTL, val,
++				 !(val & MT_CFG_LPCR_HOST_FW_OWN), 1000,
++				 2000000);
++	if (ret) {
++		dev_err(soc->dev, "MCU keeps ownership (%08x)\n", val);
++		return ret;
++	}
++	soc->ready = true;
++
++	return 0;
++}
++
++/* The boot loader must not have left the DMA engine running. */
++static int mt7626_check_dma_idle(struct mt7626_soc *soc)
++{
++	u32 glo = mt7626_rd(soc, MT7626_CONN, MT7626_GLO_CFG);
++	u32 mask = mt7626_rd(soc, MT7626_CONN, MT7626_INT_MASK);
++	u32 used = 0;
++	int i;
++
++	for (i = 0; i < 16; i++)
++		if (mt7626_rd(soc, MT7626_CONN, MT7626_TX_RING_CNT(i)))
++			used |= BIT(i);
++	for (i = 0; i < 2; i++)
++		if (mt7626_rd(soc, MT7626_CONN, MT7626_RX_RING_CNT(i)))
++			used |= BIT(16 + i);
++
++	if (glo != U32_MAX && !(glo & MT7626_GLO_DMA_ANY) && !mask && !used)
++		return 0;
++
++	dev_err(soc->dev, "DMA not idle: glo %08x mask %08x rings %08x\n", glo,
++		mask, used);
++
++	return -EBUSY;
++}
++
++static int mt7626_map_emi(struct mt7626_soc *soc)
++{
++	struct reserved_mem *rmem;
++	struct device_node *np;
++
++	np = of_parse_phandle(soc->dev->of_node, "memory-region", 0);
++	if (!np)
++		return -ENODEV;
++
++	rmem = of_reserved_mem_lookup(np);
++	of_node_put(np);
++	if (!rmem)
++		return -ENODEV;
++
++	if (rmem->base != MT7626_EMI_BASE || rmem->size < MT7626_EMI_SIZE) {
++		dev_err(soc->dev, "firmware memory must be 2 MiB at %08x\n",
++			MT7626_EMI_BASE);
++		return -EINVAL;
++	}
++
++	soc->emi = devm_ioremap_wc(soc->dev, rmem->base, MT7626_EMI_SIZE);
++
++	return soc->emi ? 0 : -ENOMEM;
++}
++
++static int mt7626_soc_start(struct mt7626_soc *soc)
++{
++	int i, ret;
++
++	ret = mt7626_check_power(soc);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < ARRAY_SIZE(mt7626_boot_images); i++) {
++		ret = mt7626_load_emi(soc, &mt7626_boot_images[i]);
++		if (ret)
++			return ret;
++	}
++
++	ret = mt7626_boot_mcu(soc);
++	if (ret)
++		return ret;
++
++	ret = mt7626_check_dma_idle(soc);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < ARRAY_SIZE(mt7626_main_images); i++) {
++		ret = mt7626_load_emi(soc, &mt7626_main_images[i]);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++static int mt7626_wmac_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct mt7626_soc *soc;
++	struct resource *res;
++	int i, irq, ret;
++
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++
++	soc = devres_alloc(mt7626_soc_release, sizeof(*soc), GFP_KERNEL);
++	if (!soc)
++		return -ENOMEM;
++
++	soc->dev = dev;
++
++	/* The SoC blocks are shared with other drivers: map, do not claim. */
++	for (i = 0; i < __MT7626_BLOCK_MAX; i++) {
++		res = platform_get_resource_byname(pdev, IORESOURCE_MEM,
++						   mt7626_block_name[i]);
++		if (!res) {
++			dev_err(dev, "no \"%s\" registers in device tree\n",
++				mt7626_block_name[i]);
++			ret = -EINVAL;
++			goto free;
++		}
++
++		soc->base[i] = devm_ioremap(dev, res->start,
++					    resource_size(res));
++		if (!soc->base[i]) {
++			ret = -ENOMEM;
++			goto free;
++		}
++	}
++
++	ret = mt7626_map_emi(soc);
++	if (ret)
++		goto free;
++
++	/* after the mappings, so that it is released before them */
++	devres_add(dev, soc);
++
++	ret = mt7626_soc_start(soc);
++	if (!ret)
++		ret = mt7615_mmio_probe(dev, soc->base[MT7626_CONN], irq,
++					mt7626_reg_map);
++	if (ret)
++		mt7626_soc_stop(soc);
++
++	return ret;
++
++free:
++	devres_free(soc);
++
++	return ret;
++}
++
++static void mt7626_wmac_remove(struct platform_device *pdev)
++{
++	struct mt7615_dev *dev = platform_get_drvdata(pdev);
++
++	mt7615_unregister_device(dev);
++}
++
++static const struct of_device_id mt7626_wmac_of_match[] = {
++	{ .compatible = "mediatek,mt7626-wmac" },
++	{},
++};
++MODULE_DEVICE_TABLE(of, mt7626_wmac_of_match);
++
++struct platform_driver mt7626_wmac_driver = {
++	.driver = {
++		.name = "mt7626-wmac",
++		.of_match_table = mt7626_wmac_of_match,
++	},
++	.probe = mt7626_wmac_probe,
++	.remove_new = mt7626_wmac_remove,
++};
++
++MODULE_FIRMWARE(MT7626_EMI_MCU);
++MODULE_FIRMWARE(MT7626_EMI_WIFI);
++MODULE_FIRMWARE(MT7626_EMI_ILM);
++MODULE_FIRMWARE(MT7626_EMI_DLM);
++MODULE_FIRMWARE(MT7626_ROM_PATCH);
++MODULE_FIRMWARE(MT7626_FIRMWARE_N9);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mt7626_map.h b/drivers/net/wireless/mediatek/mt76/mt7615/mt7626_map.h
+new file mode 100644
+index 000000000..4e7c0b446
+--- /dev/null
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mt7626_map.h
+@@ -0,0 +1,58 @@
++/* SPDX-License-Identifier: ISC */
++/* Global (MCU view) to host address translation for the MT7626 WMAC.
++ *
++ * The windows come from observing which offsets the vendor firmware uses for
++ * each global address. They differ from MT7615/MT7663 in one place that
++ * matters: the band 1 PHY has a window of its own.
++ *
++ * This file has no kernel dependencies besides u32 and ARRAY_SIZE so that the
++ * host-side tests can include it.
++ */
++#ifndef __MT7626_MAP_H
++#define __MT7626_MAP_H
++
++struct mt7626_reg_window {
++	u32 global;
++	u32 host;
++	u32 size;
++};
++
++static const struct mt7626_reg_window mt7626_windows[] = {
++	{ 0x80000000, 0x02000, 0x02000 },	/* HW */
++	{ 0x50000000, 0x04000, 0x01000 },	/* HIF / WPDMA */
++	{ 0x50002000, 0x05000, 0x01000 },
++	{ 0x5000a000, 0x06000, 0x01000 },	/* DMASHDL */
++	{ 0x000e0000, 0x07000, 0x01000 },	/* CSR, ownership */
++	{ 0x82060000, 0x08000, 0x03fff },	/* PLE */
++	{ 0x82068000, 0x0c000, 0x00450 },	/* PSE */
++	{ 0x8206c000, 0x0e000, 0x00300 },	/* PP */
++	{ 0x82070000, 0x10000, 0x10000 },	/* PHY, band 0 */
++	{ 0x820f0000, 0x20000, 0x10000 },	/* MAC */
++	{ 0x820e0000, 0x30000, 0x10000 },	/* WTBL */
++	{ 0x82080000, 0x40000, 0x10000 },	/* PHY, band 1 */
++	{ 0x40000000, 0x70000, 0x10000 },
++	{ 0x00400000, 0x80000, 0x10000 },
++	{ 0x80020000, 0xb0000, 0x10000 },
++	{ 0x81020000, 0xc0000, 0x10000 },	/* TOP_MISC */
++};
++
++/* Returns the host offset, or U32_MAX if the address has no known window. */
++static inline u32 mt7626_map_addr(u32 addr)
++{
++	unsigned int i;
++
++	/* already a host offset */
++	if (addr < 0x100000)
++		return addr;
++
++	for (i = 0; i < ARRAY_SIZE(mt7626_windows); i++) {
++		const struct mt7626_reg_window *w = &mt7626_windows[i];
++
++		if (addr >= w->global && addr - w->global < w->size)
++			return addr - w->global + w->host;
++	}
++
++	return U32_MAX;
++}
++
++#endif
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/pci_init.c b/drivers/net/wireless/mediatek/mt76/mt7615/pci_init.c
+index f607eee3f..00622f1e6 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/pci_init.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/pci_init.c
+@@ -74,7 +74,7 @@ int mt7615_register_device(struct mt7615_dev *dev)
+ 	INIT_WORK(&dev->reset_work, mt7615_mac_reset_work);
+ 
+ 	/* init led callbacks */
+-	if (IS_ENABLED(CONFIG_MT76_LEDS)) {
++	if (IS_ENABLED(CONFIG_MT76_LEDS) && !is_mt7626(&dev->mt76)) {
+ 		dev->mphy.leds.cdev.brightness_set = mt7615_led_set_brightness;
+ 		dev->mphy.leds.cdev.blink_set = mt7615_led_set_blink;
+ 	}
+@@ -119,6 +119,8 @@ void mt7615_unregister_device(struct mt7615_dev *dev)
+ 	mt76_unregister_device(&dev->mt76);
+ 	if (mcu_running)
+ 		mt7615_mcu_exit(dev);
++	if (is_mt7626(&dev->mt76))
++		mt7626_wmac_stop(dev);
+ 
+ 	mt7615_tx_token_put(dev);
+ 	mt7615_dma_cleanup(dev);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/pci_mac.c b/drivers/net/wireless/mediatek/mt76/mt7615/pci_mac.c
+index fbb1181c5..b84424e15 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/pci_mac.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/pci_mac.c
+@@ -141,7 +141,8 @@ mt7615_hif_int_event_trigger(struct mt7615_dev *dev, u8 event)
+ {
+ 	u32 reg = MT_MCU_INT_EVENT;
+ 
+-	if (is_mt7663(&dev->mt76))
++	/* the vendor code picks 0x4108 for exactly these two chips */
++	if (is_mt7663(&dev->mt76) || is_mt7626(&dev->mt76))
+ 		reg = MT7663_MCU_INT_EVENT;
+ 
+ 	mt76_wr(dev, reg, event);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/regs.h b/drivers/net/wireless/mediatek/mt76/mt7615/regs.h
+index 9e6d55c91..6de84eacd 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/regs.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/regs.h
+@@ -162,6 +162,10 @@ enum mt7615_reg_base {
+ #define MT_CSR(ofs)			((dev)->reg_map[MT_CSR_BASE] + (ofs))
+ #define MT_CONN_HIF_ON_LPCTL		MT_CSR(0x000)
+ 
++/* MT7626: windows the vendor register mapper uses; not reached via remap */
++#define MT7626_REG_INVALID		U32_MAX
++#define MT7626_WF_PHY1_BASE		0x82080000
++
+ #define MT_PLE(ofs)			((dev)->reg_map[MT_PLE_BASE] + (ofs))
+ 
+ #define MT_PLE_PG_HIF0_GROUP		MT_PLE(0x110)
+-- 
+2.43.0
+

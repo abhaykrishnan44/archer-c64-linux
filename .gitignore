@@ -1,0 +1,10 @@
+# everything fetched or built, and everything that belongs to TP-Link or to one unit
+/build/
+/refs/
+/stock/
+*.bin
+*.squashfs
+*.pem
+*.key
+*.core
+__pycache__/

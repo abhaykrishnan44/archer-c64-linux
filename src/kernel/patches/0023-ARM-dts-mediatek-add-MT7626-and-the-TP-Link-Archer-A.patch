@@ -1,0 +1,795 @@
+From 05c973ef181c101779cf5f4e8c1b909a9a83b67e Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 17:59:57 +0000
+Subject: [PATCH] ARM: dts: mediatek: add MT7626 and the TP-Link Archer A8 v1
+
+Two trees for one kernel: the normal one, and one that keeps the U-Boot
+set-up and the drivers proven on Archer C80 v1 hardware.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/mediatek/Makefile           |   5 +-
+ .../mt7626-tplink-archer-a8-v1-flash.dtsi     |  55 ++++
+ .../mt7626-tplink-archer-a8-v1-inherit.dts    | 165 ++++++++++++
+ .../mediatek/mt7626-tplink-archer-a8-v1.dts   | 127 +++++++++
+ .../mediatek/mt7626-tplink-archer-a8-v1.dtsi  | 123 +++++++++
+ arch/arm/boot/dts/mediatek/mt7626.dtsi        | 255 ++++++++++++++++++
+ 6 files changed, 729 insertions(+), 1 deletion(-)
+ create mode 100644 arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-flash.dtsi
+ create mode 100644 arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-inherit.dts
+ create mode 100644 arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts
+ create mode 100644 arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dtsi
+ create mode 100644 arch/arm/boot/dts/mediatek/mt7626.dtsi
+
+diff --git a/arch/arm/boot/dts/mediatek/Makefile b/arch/arm/boot/dts/mediatek/Makefile
+index 73ec1d376..5645210e9 100644
+--- a/arch/arm/boot/dts/mediatek/Makefile
++++ b/arch/arm/boot/dts/mediatek/Makefile
+@@ -1,5 +1,8 @@
+ # SPDX-License-Identifier: GPL-2.0
+-dtb-$(CONFIG_MACH_MT7626) += mt7626-archer-c80-v1-ram.dtb
++dtb-$(CONFIG_MACH_MT7626) += \
++	mt7626-archer-c80-v1-ram.dtb \
++	mt7626-tplink-archer-a8-v1.dtb \
++	mt7626-tplink-archer-a8-v1-inherit.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += \
+ 	mt2701-evb.dtb \
+ 	mt6580-evbp1.dtb \
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-flash.dtsi b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-flash.dtsi
+new file mode 100644
+index 000000000..dcb645ea6
+--- /dev/null
++++ b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-flash.dtsi
+@@ -0,0 +1,55 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Flash map of the Archer A8 v1, included inside a flash device node */
++partitions {
++	compatible = "fixed-partitions";
++	#address-cells = <1>;
++	#size-cells = <1>;
++
++	partition@0 {
++		label = "factory-boot";
++		reg = <0x000000 0x25000>;
++		read-only;
++	};
++
++	partition@25000 {
++		label = "firmware";
++		reg = <0x025000 0x3c3000>;
++	};
++
++	/*
++	 * Inside "firmware". Offset and size are placeholders: the image
++	 * packer (src/boot/tools/a8img.py) writes the real ones.
++	 */
++	partition@1e5000 {
++		label = "rootfs";
++		reg = <0x1e5000 0x203000>;
++		read-only;
++	};
++
++	partition@3e8000 {
++		label = "config";
++		reg = <0x3e8000 0x16000>;
++	};
++
++	partition@3fe000 {
++		label = "profile";
++		reg = <0x3fe000 0x1000>;
++		read-only;
++	};
++
++	partition@3ff000 {
++		label = "radio";
++		reg = <0x3ff000 0x1000>;
++		read-only;
++
++		nvmem-layout {
++			compatible = "fixed-layout";
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			eeprom_radio: eeprom@0 {
++				reg = <0x0 0x1000>;
++			};
++		};
++	};
++};
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-inherit.dts b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-inherit.dts
+new file mode 100644
+index 000000000..73ff620fe
+--- /dev/null
++++ b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-inherit.dts
+@@ -0,0 +1,165 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * "Inherit from U-Boot" device tree: same kernel, but the clocks, MAC, SerDes,
++ * switch and flash controller stay as U-Boot left them. These are the nodes and
++ * drivers that ran on Archer C80 v1 hardware. Only works after a U-Boot network
++ * command (tftpboot), and the flash is read only.
++ */
++/dts-v1/;
++
++#include "mt7626-tplink-archer-a8-v1.dtsi"
++
++/ {
++	chosen {
++		bootargs = "clk_ignore_unused";
++	};
++
++	uart_clk: uart-clock {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <40000000>;
++	};
++};
++
++&uart0 {
++	clocks = <&uart_clk>, <&uart_clk>;
++	tplink,bringup-polling;
++};
++
++&watchdog {
++	status = "disabled";
++};
++
++/* never let the power domain code touch what U-Boot set up */
++&scpsys {
++	status = "disabled";
++};
++
++/* Wi-Fi driver of the C80 port, if it is built in */
++&wbsys {
++	compatible = "tplink,c80-mcu-transport-test";
++	reg = <0x18000000 0x00100000>, <0x10000000 0x00001000>,
++	      <0x10006000 0x00001000>, <0x10212018 4>,
++	      <0x10210000 0x00001000>;
++	/delete-property/ pinctrl-names;
++	/delete-property/ pinctrl-0;
++	/delete-property/ resets;
++	/delete-property/ reset-names;
++	/delete-property/ assigned-clocks;
++	/delete-property/ assigned-clock-parents;
++	status = "okay";
++};
++
++&soc {
++	restart-controller@10212000 {
++		compatible = "tplink,c80-mt7626-restart";
++		reg = <0x10212000 0x18>;
++	};
++
++	flash@30000000 {
++		compatible = "mtd-rom";
++		reg = <0x30000000 0x00400000>;
++		bank-width = <1>;
++
++#include "mt7626-tplink-archer-a8-v1-flash.dtsi"
++	};
++
++	gmac: ethernet@1b100000 {
++		compatible = "tplink,c80-ram-pdma";
++		reg = <0x1b100000 0x20000>, <0x1b128000 0x200>,
++		      <0x1b000000 0x1000>;
++		reg-names = "fe", "sgmii", "ethsys";
++		interrupts = <GIC_SPI 223 IRQ_TYPE_LEVEL_LOW>;
++		tplink,dsa-conduit;
++
++		mdio {
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			switch@1d {
++				compatible = "realtek,rtl8365mb";
++				reg = <29>;
++				tplink,c80-ram-inherit-hsgmii;
++
++				ports {
++					#address-cells = <1>;
++					#size-cells = <0>;
++
++					port@0 {
++						reg = <0>;
++						label = "wan";
++						phy-mode = "internal";
++						phy-handle = <&swphy0>;
++					};
++
++					port@1 {
++						reg = <1>;
++						label = "lan1";
++						phy-mode = "internal";
++						phy-handle = <&swphy1>;
++					};
++
++					port@2 {
++						reg = <2>;
++						label = "lan2";
++						phy-mode = "internal";
++						phy-handle = <&swphy2>;
++					};
++
++					port@3 {
++						reg = <3>;
++						label = "lan3";
++						phy-mode = "internal";
++						phy-handle = <&swphy3>;
++					};
++
++					port@4 {
++						reg = <4>;
++						label = "lan4";
++						phy-mode = "internal";
++						phy-handle = <&swphy4>;
++					};
++
++					port@6 {
++						reg = <6>;
++						ethernet = <&gmac>;
++						phy-mode = "2500base-x";
++
++						fixed-link {
++							speed = <2500>;
++							full-duplex;
++							pause;
++						};
++					};
++				};
++
++				mdio {
++					#address-cells = <1>;
++					#size-cells = <0>;
++
++					swphy0: ethernet-phy@0 {
++						reg = <0>;
++					};
++
++					swphy1: ethernet-phy@1 {
++						reg = <1>;
++					};
++
++					swphy2: ethernet-phy@2 {
++						reg = <2>;
++					};
++
++					swphy3: ethernet-phy@3 {
++						reg = <3>;
++					};
++
++					swphy4: ethernet-phy@4 {
++						reg = <4>;
++					};
++				};
++			};
++		};
++	};
++};
++
++/delete-node/ &eth;
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts
+new file mode 100644
+index 000000000..dd6199562
+--- /dev/null
++++ b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dts
+@@ -0,0 +1,127 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Normal device tree: Linux initialises every block itself. Needed when booting
++ * from flash, where U-Boot never touches the MAC, the SerDes or the switch.
++ */
++/dts-v1/;
++
++#include "mt7626-tplink-archer-a8-v1.dtsi"
++
++&qspi {
++	/* hard stop in the controller driver, below MTD and its read-only flags */
++	tplink,protected-ranges = <0x000000 0x25000>, <0x3fe000 0x2000>;
++	status = "okay";
++
++	flash@0 {
++		compatible = "jedec,spi-nor";
++		reg = <0>;
++
++#include "mt7626-tplink-archer-a8-v1-flash.dtsi"
++	};
++};
++
++&eth {
++	pinctrl-names = "default";
++	pinctrl-0 = <&mdio_pins>;
++	status = "okay";
++
++	gmac0: mac@0 {
++		compatible = "mediatek,eth-mac";
++		reg = <0>;
++		phy-mode = "2500base-x";
++
++		fixed-link {
++			speed = <2500>;
++			full-duplex;
++			pause;
++		};
++	};
++
++	mdio: mdio-bus {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		switch@1d {
++			compatible = "realtek,rtl8365mb";
++			reg = <29>;
++			reset-gpios = <&pio 60 GPIO_ACTIVE_LOW>;
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				port@0 {
++					reg = <0>;
++					label = "wan";
++					phy-mode = "internal";
++					phy-handle = <&swphy0>;
++				};
++
++				port@1 {
++					reg = <1>;
++					label = "lan1";
++					phy-mode = "internal";
++					phy-handle = <&swphy1>;
++				};
++
++				port@2 {
++					reg = <2>;
++					label = "lan2";
++					phy-mode = "internal";
++					phy-handle = <&swphy2>;
++				};
++
++				port@3 {
++					reg = <3>;
++					label = "lan3";
++					phy-mode = "internal";
++					phy-handle = <&swphy3>;
++				};
++
++				port@4 {
++					reg = <4>;
++					label = "lan4";
++					phy-mode = "internal";
++					phy-handle = <&swphy4>;
++				};
++
++				port@6 {
++					reg = <6>;
++					ethernet = <&gmac0>;
++					phy-mode = "2500base-x";
++
++					fixed-link {
++						speed = <2500>;
++						full-duplex;
++						pause;
++					};
++				};
++			};
++
++			mdio {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				swphy0: ethernet-phy@0 {
++					reg = <0>;
++				};
++
++				swphy1: ethernet-phy@1 {
++					reg = <1>;
++				};
++
++				swphy2: ethernet-phy@2 {
++					reg = <2>;
++				};
++
++				swphy3: ethernet-phy@3 {
++					reg = <3>;
++				};
++
++				swphy4: ethernet-phy@4 {
++					reg = <4>;
++				};
++			};
++		};
++	};
++};
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dtsi b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dtsi
+new file mode 100644
+index 000000000..5c6c11cc3
+--- /dev/null
++++ b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1.dtsi
+@@ -0,0 +1,123 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * TP-Link Archer A8 v1.x (MT7626, 32 MiB RAM, 4 MiB SPI NOR, RTL8367S): the
++ * parts shared by the normal and the "inherit from U-Boot" device tree.
++ *
++ * GPIO numbers come from TP-Link's GPL U-Boot for the Archer C80 v1. The A8
++ * stock image names itself "ArcherC80", but no A8 board has confirmed them.
++ */
++
++#include <dt-bindings/input/input.h>
++#include "mt7626.dtsi"
++
++/ {
++	model = "TP-Link Archer A8 v1.6";
++	compatible = "tplink,archer-a8-v1", "mediatek,mt7626";
++
++	aliases {
++		serial0 = &uart0;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++		/* keep the kernel and its zImage loader out of the Wi-Fi MCU area */
++		linux,usable-memory-range = <0x40200000 0x01e00000>;
++	};
++
++	memory@40000000 {
++		device_type = "memory";
++		reg = <0x40000000 0x02000000>;
++	};
++
++	keys {
++		compatible = "gpio-keys-polled";
++		poll-interval = <100>;
++
++		key-reset {
++			label = "reset";
++			gpios = <&pio 53 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RESTART>;
++		};
++
++		key-wps {
++			label = "wps";
++			gpios = <&pio 54 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_WPS_BUTTON>;
++		};
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		led-wan-orange {
++			label = "orange:wan";
++			gpios = <&pio 55 GPIO_ACTIVE_HIGH>;
++		};
++
++		led-wan-green {
++			label = "green:wan";
++			gpios = <&pio 21 GPIO_ACTIVE_HIGH>;
++		};
++
++		led-lan {
++			label = "green:lan";
++			gpios = <&pio 56 GPIO_ACTIVE_LOW>;
++		};
++
++		led-wlan5g {
++			label = "green:wlan5g";
++			gpios = <&pio 57 GPIO_ACTIVE_LOW>;
++		};
++
++		led-wlan2g {
++			label = "green:wlan2g";
++			gpios = <&pio 58 GPIO_ACTIVE_LOW>;
++		};
++
++		led-power {
++			label = "green:power";
++			gpios = <&pio 59 GPIO_ACTIVE_LOW>;
++			default-state = "on";
++		};
++	};
++};
++
++/*
++ * No pinctrl on uart0 and qspi: the boot ROM and U-Boot already use both, so
++ * their pins are right. Rewriting them can only lose the console or the flash.
++ */
++&uart0 {
++	status = "okay";
++};
++
++&pio {
++	mdio_pins: mdio-pins {
++		mux {
++			groups = "mdc_mdio";
++			function = "eth";
++		};
++	};
++
++	/* TP-Link's U-Boot runs the RF control pins at 4 mA, and so do we */
++	wifi_pins: wifi-pins {
++		mux-5g {
++			groups = "wf0_5g";
++			function = "wifi";
++		};
++
++		mux-2g {
++			groups = "wf0_2g";
++			function = "wifi";
++		};
++
++		conf {
++			groups = "wf0_5g", "wf0_2g";
++			drive-strength = <4>;
++		};
++	};
++};
++
++&wbsys {
++	pinctrl-names = "default";
++	pinctrl-0 = <&wifi_pins>;
++};
+diff --git a/arch/arm/boot/dts/mediatek/mt7626.dtsi b/arch/arm/boot/dts/mediatek/mt7626.dtsi
+new file mode 100644
+index 000000000..73a4f552f
+--- /dev/null
++++ b/arch/arm/boot/dts/mediatek/mt7626.dtsi
+@@ -0,0 +1,255 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * MediaTek MT7626: one Cortex-A7 with the MT7629 clock tree, pin controller and
++ * frame engine. Derived from mt7629.dtsi (Copyright (c) 2019 MediaTek Inc.,
++ * author Ryder Lee) after comparing it with MediaTek's GPL Linux 4.4 and U-Boot
++ * MT7626 sources.
++ */
++
++#include <dt-bindings/interrupt-controller/irq.h>
++#include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/clock/mt7629-clk.h>
++#include <dt-bindings/power/mt7626-power.h>
++#include <dt-bindings/gpio/gpio.h>
++
++/ {
++	compatible = "mediatek,mt7626";
++	interrupt-parent = <&sysirq>;
++	#address-cells = <1>;
++	#size-cells = <1>;
++
++	reserved-memory {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		/* code and data of the Wi-Fi MCU */
++		conn_emi: memory@40000000 {
++			reg = <0x40000000 0x200000>;
++			no-map;
++		};
++	};
++
++	cpus {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		cpu0: cpu@0 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a7";
++			reg = <0x0>;
++		};
++	};
++
++	clk40m: oscillator-1 {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <40000000>;
++		clock-output-names = "clkxtal";
++	};
++
++	timer {
++		compatible = "arm,armv7-timer";
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_PPI 13 (GIC_CPU_MASK_SIMPLE(1) | IRQ_TYPE_LEVEL_HIGH)>,
++			     <GIC_PPI 14 (GIC_CPU_MASK_SIMPLE(1) | IRQ_TYPE_LEVEL_HIGH)>,
++			     <GIC_PPI 11 (GIC_CPU_MASK_SIMPLE(1) | IRQ_TYPE_LEVEL_HIGH)>,
++			     <GIC_PPI 10 (GIC_CPU_MASK_SIMPLE(1) | IRQ_TYPE_LEVEL_HIGH)>;
++		clock-frequency = <20000000>;
++	};
++
++	soc: soc {
++		compatible = "simple-bus";
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		infracfg: syscon@10000000 {
++			compatible = "mediatek,mt7626-infracfg",
++				     "mediatek,mt7629-infracfg", "syscon";
++			reg = <0x10000000 0x1000>;
++			#clock-cells = <1>;
++		};
++
++		pericfg: syscon@10002000 {
++			compatible = "mediatek,mt7626-pericfg",
++				     "mediatek,mt7629-pericfg", "syscon";
++			reg = <0x10002000 0x1000>;
++			#clock-cells = <1>;
++		};
++
++		scpsys: power-controller@10006000 {
++			compatible = "mediatek,mt7626-scpsys";
++			#power-domain-cells = <1>;
++			reg = <0x10006000 0x1000>;
++			infracfg = <&infracfg>;
++		};
++
++		sysirq: interrupt-controller@10200a80 {
++			compatible = "mediatek,mt7626-sysirq",
++				     "mediatek,mt6577-sysirq";
++			reg = <0x10200a80 0x20>;
++			interrupt-controller;
++			#interrupt-cells = <3>;
++			interrupt-parent = <&gic>;
++		};
++
++		apmixedsys: syscon@10209000 {
++			compatible = "mediatek,mt7626-apmixedsys",
++				     "mediatek,mt7629-apmixedsys", "syscon";
++			reg = <0x10209000 0x1000>;
++			#clock-cells = <1>;
++		};
++
++		rng: rng@1020f000 {
++			compatible = "mediatek,mt7626-rng",
++				     "mediatek,mt7623-rng";
++			reg = <0x1020f000 0x100>;
++			clocks = <&infracfg CLK_INFRA_TRNG_PD>;
++			clock-names = "rng";
++		};
++
++		topckgen: syscon@10210000 {
++			compatible = "mediatek,mt7626-topckgen",
++				     "mediatek,mt7629-topckgen", "syscon";
++			reg = <0x10210000 0x1000>;
++			#clock-cells = <1>;
++		};
++
++		/* reset lines: 9 = CONNSYS, 12 = CONNSYS MCU */
++		watchdog: watchdog@10212000 {
++			compatible = "mediatek,mt7626-wdt";
++			reg = <0x10212000 0x100>;
++			#reset-cells = <1>;
++		};
++
++		pio: pinctrl@10217000 {
++			compatible = "mediatek,mt7626-pinctrl",
++				     "mediatek,mt7629-pinctrl";
++			reg = <0x10217000 0x8000>,
++			      <0x10005000 0x1000>;
++			reg-names = "base", "eint";
++			gpio-controller;
++			gpio-ranges = <&pio 0 0 79>;
++			#gpio-cells = <2>;
++			#interrupt-cells = <2>;
++			interrupt-controller;
++			interrupts = <GIC_SPI 153 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-parent = <&gic>;
++		};
++
++		gic: interrupt-controller@10310000 {
++			compatible = "arm,gic-400";
++			interrupt-controller;
++			#interrupt-cells = <3>;
++			interrupt-parent = <&gic>;
++			reg = <0x10310000 0x1000>,
++			      <0x10320000 0x1000>;
++		};
++
++		uart0: serial@11002000 {
++			compatible = "mediatek,mt7626-uart",
++				     "mediatek,mt6577-uart";
++			reg = <0x11002000 0x400>;
++			interrupts = <GIC_SPI 91 IRQ_TYPE_LEVEL_LOW>;
++			clocks = <&topckgen CLK_TOP_UART_SEL>,
++				 <&pericfg CLK_PERI_UART0_PD>;
++			clock-names = "baud", "bus";
++			status = "disabled";
++		};
++
++		qspi: spi@11014000 {
++			compatible = "mediatek,mt7626-nor",
++				     "mediatek,mt8173-nor";
++			reg = <0x11014000 0xe0>;
++			clocks = <&pericfg CLK_PERI_FLASH_PD>,
++				 <&topckgen CLK_TOP_FLASH_SEL>;
++			clock-names = "spi", "sf";
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		/*
++		 * Wi-Fi/Bluetooth subsystem. Address, interrupt, resets, clock and
++		 * memory are known; the binding is local and up to the driver.
++		 */
++		wbsys: wifi@18000000 {
++			compatible = "mediatek,mt7626-wbsys";
++			reg = <0x18000000 0x100000>;
++			interrupts = <GIC_SPI 211 IRQ_TYPE_LEVEL_LOW>;
++			memory-region = <&conn_emi>;
++			resets = <&watchdog 9>, <&watchdog 12>;
++			reset-names = "consys", "consys-mcu";
++			assigned-clocks = <&topckgen CLK_TOP_RTC_SEL>;
++			assigned-clock-parents = <&topckgen CLK_TOP_RTC_32K>;
++			mediatek,infracfg = <&infracfg>;
++			mediatek,topckgen = <&topckgen>;
++			status = "disabled";
++		};
++
++		ethsys: syscon@1b000000 {
++			compatible = "mediatek,mt7626-ethsys",
++				     "mediatek,mt7629-ethsys", "syscon";
++			reg = <0x1b000000 0x1000>;
++			#clock-cells = <1>;
++			#reset-cells = <1>;
++		};
++
++		eth: ethernet@1b100000 {
++			compatible = "mediatek,mt7626-eth";
++			reg = <0x1b100000 0x20000>;
++			interrupts = <GIC_SPI 223 IRQ_TYPE_LEVEL_LOW>,
++				     <GIC_SPI 224 IRQ_TYPE_LEVEL_LOW>,
++				     <GIC_SPI 225 IRQ_TYPE_LEVEL_LOW>;
++			clocks = <&topckgen CLK_TOP_ETH_SEL>,
++				 <&topckgen CLK_TOP_F10M_REF_SEL>,
++				 <&ethsys CLK_ETH_ESW_EN>,
++				 <&ethsys CLK_ETH_GP0_EN>,
++				 <&ethsys CLK_ETH_GP1_EN>,
++				 <&ethsys CLK_ETH_GP2_EN>,
++				 <&ethsys CLK_ETH_FE_EN>,
++				 <&sgmiisys0 CLK_SGMII_TX_EN>,
++				 <&sgmiisys0 CLK_SGMII_RX_EN>,
++				 <&sgmiisys0 CLK_SGMII_CDR_REF>,
++				 <&sgmiisys0 CLK_SGMII_CDR_FB>,
++				 <&sgmiisys1 CLK_SGMII_TX_EN>,
++				 <&sgmiisys1 CLK_SGMII_RX_EN>,
++				 <&sgmiisys1 CLK_SGMII_CDR_REF>,
++				 <&sgmiisys1 CLK_SGMII_CDR_FB>,
++				 <&apmixedsys CLK_APMIXED_SGMIPLL>,
++				 <&apmixedsys CLK_APMIXED_ETH2PLL>;
++			clock-names = "ethif", "sgmiitop", "esw", "gp0", "gp1",
++				      "gp2", "fe", "sgmii_tx250m", "sgmii_rx250m",
++				      "sgmii_cdr_ref", "sgmii_cdr_fb",
++				      "sgmii2_tx250m", "sgmii2_rx250m",
++				      "sgmii2_cdr_ref", "sgmii2_cdr_fb",
++				      "sgmii_ck", "eth2pll";
++			assigned-clocks = <&topckgen CLK_TOP_ETH_SEL>,
++					  <&topckgen CLK_TOP_F10M_REF_SEL>;
++			assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL1_D2>,
++						 <&topckgen CLK_TOP_SGMIIPLL_D2>;
++			power-domains = <&scpsys MT7626_POWER_DOMAIN_ETHSYS>;
++			mediatek,ethsys = <&ethsys>;
++			mediatek,sgmiisys = <&sgmiisys0>, <&sgmiisys1>;
++			mediatek,infracfg = <&infracfg>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		sgmiisys0: syscon@1b128000 {
++			compatible = "mediatek,mt7626-sgmiisys",
++				     "mediatek,mt7629-sgmiisys", "syscon";
++			reg = <0x1b128000 0x3000>;
++			#clock-cells = <1>;
++		};
++
++		sgmiisys1: syscon@1b130000 {
++			compatible = "mediatek,mt7626-sgmiisys",
++				     "mediatek,mt7629-sgmiisys", "syscon";
++			reg = <0x1b130000 0x3000>;
++			#clock-cells = <1>;
++		};
++	};
++};
+-- 
+2.43.0
+

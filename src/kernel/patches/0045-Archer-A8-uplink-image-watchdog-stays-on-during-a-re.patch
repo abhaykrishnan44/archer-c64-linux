@@ -1,0 +1,30 @@
+From 251281a60ed0cf9fbdf109fe7e0481dee9da1012 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sat, 26 Dec 2026 08:00:19 +0000
+Subject: [PATCH 45/46] Archer A8 uplink image: watchdog stays on during a
+ restart
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../boot/dts/mediatek/mt7626-tplink-archer-a8-v1-uplink.dts  | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-uplink.dts b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-uplink.dts
+index 7b6aef56a..56286b44e 100644
+--- a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-uplink.dts
++++ b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-uplink.dts
+@@ -8,7 +8,10 @@
+ 
+ / {
+ 	chosen {
+-		bootargs = "earlycon=a8ram,mmio,0x41a04000,0x1c000 keep_bootcon a8.test=600";
++		/* A driver that hangs while it holds its device also hangs an
++		 * orderly restart. Keep the watchdog running until the reset.
++		 */
++		bootargs = "earlycon=a8ram,mmio,0x41a04000,0x1c000 keep_bootcon a8.test=600 watchdog.stop_on_reboot=0";
+ 	};
+ 
+ 	leds {
+-- 
+2.43.0
+

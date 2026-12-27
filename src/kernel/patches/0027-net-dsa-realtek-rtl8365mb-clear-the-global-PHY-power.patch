@@ -1,0 +1,61 @@
+From 640abeed7d4d4c169c2dee1bcbd806c41c2e201a Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 18:21:30 +0000
+Subject: [PATCH] net: dsa: realtek: rtl8365mb: clear the global PHY power down
+
+Also make UNWINDER_NONE effective with compilers that emit unwind tables
+by default.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm/Makefile                        |  2 ++
+ drivers/net/dsa/realtek/rtl8365mb_main.c | 13 +++++++++++++
+ 2 files changed, 15 insertions(+)
+
+diff --git a/arch/arm/Makefile b/arch/arm/Makefile
+index dee8c9fe2..dd978700e 100644
+--- a/arch/arm/Makefile
++++ b/arch/arm/Makefile
+@@ -117,6 +117,8 @@ endif
+ 
+ ifeq ($(CONFIG_ARM_UNWIND),y)
+ CFLAGS_ABI	+=-funwind-tables
++else ifeq ($(CONFIG_UNWINDER_NONE),y)
++CFLAGS_ABI	+=-fno-unwind-tables -fno-asynchronous-unwind-tables
+ endif
+ 
+ ifeq ($(CONFIG_CC_IS_CLANG),y)
+diff --git a/drivers/net/dsa/realtek/rtl8365mb_main.c b/drivers/net/dsa/realtek/rtl8365mb_main.c
+index da2509788..789609501 100644
+--- a/drivers/net/dsa/realtek/rtl8365mb_main.c
++++ b/drivers/net/dsa/realtek/rtl8365mb_main.c
+@@ -197,6 +197,11 @@
+ 
+ /* PHY OCP address prefix register */
+ #define RTL8365MB_GPHY_OCP_MSB_0_REG			0x1D15
++
++/* Global PHY power down, sampled from a strap at reset */
++#define RTL8365MB_PHY_AD_REG				0x130F
++#define   RTL8365MB_PHY_AD_PDNPHY_MASK			BIT(5)
++
+ #define   RTL8365MB_GPHY_OCP_MSB_0_CFG_CPU_OCPADR_MASK	0x0FC0
+ #define RTL8365MB_PHY_OCP_ADDR_PREFIX_MASK		0xFC00
+ 
+@@ -3091,6 +3096,14 @@ static int rtl8365mb_setup(struct dsa_switch *ds)
+ 		goto out_error;
+ 	}
+ 
++	/* The reset pin samples a strap that can power down all PHYs at once.
++	 * Vendor code (rtk_port_phyEnableAll_set) always clears that bit.
++	 */
++	ret = regmap_clear_bits(priv->map, RTL8365MB_PHY_AD_REG,
++				RTL8365MB_PHY_AD_PDNPHY_MASK);
++	if (ret)
++		goto out_error;
++
+ 	if (mb->sds_supported) {
+ 		ret = rtl8365mb_sds_raise_rate_limits(priv);
+ 		if (ret) {
+-- 
+2.43.0
+

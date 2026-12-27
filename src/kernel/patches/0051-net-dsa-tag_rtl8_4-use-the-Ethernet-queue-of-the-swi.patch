@@ -1,0 +1,33 @@
+From 832f452e0752d72c49b9fa2e52a04d514d47a37c Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sat, 26 Dec 2026 17:21:24 +0000
+Subject: [PATCH 51/56] net: dsa: tag_rtl8_4: use the Ethernet queue of the
+ switch port
+
+Without it nothing limits bursts at the CPU port's 2.5 Gbit/s, and 7% of the packets were lost in front of a 1 Gbit/s port.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ net/dsa/tag_rtl8_4.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/net/dsa/tag_rtl8_4.c b/net/dsa/tag_rtl8_4.c
+index 4714ec5d2..8cbaff0b7 100644
+--- a/net/dsa/tag_rtl8_4.c
++++ b/net/dsa/tag_rtl8_4.c
+@@ -129,6 +129,12 @@ static void rtl8_4_write_tag(struct sk_buff *skb, struct net_device *dev,
+ static struct sk_buff *rtl8_4_tag_xmit(struct sk_buff *skb,
+ 				       struct net_device *dev)
+ {
++	/* A queue per port, as tag_mtk does: the Ethernet driver limits it to
++	 * the speed of the port. Else bursts at the 2.5 Gbit/s of the CPU port
++	 * overflow the switch's buffer in front of a 1 Gbit/s port.
++	 */
++	skb_set_queue_mapping(skb, dsa_user_to_port(dev)->index);
++
+ 	skb_push(skb, RTL8_4_TAG_LEN);
+ 
+ 	dsa_alloc_etype_header(skb, RTL8_4_TAG_LEN);
+-- 
+2.43.0
+

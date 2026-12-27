@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run a command in the build container. Usage: ./dk <cmd...>
+R=$(cd "$(dirname "$0")/../.." && pwd)
+exec docker run --rm --name "a8-us-$$" --cpus "${CPUS:-3}" --memory 1800m --network none -u "$(id -u):$(id -g)" \
+  -e HOME=/tmp -v "$R:/w" -w "${WD:-/w/src/userspace}" "${A8_IMAGE:-a8-build}" nice -n 15 "$@"

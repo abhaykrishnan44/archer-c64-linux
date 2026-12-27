@@ -1,0 +1,43 @@
+From 924cf24ff7320f8852458504189b513c232ec5b9 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 17:58:30 +0000
+Subject: [PATCH] pinctrl: mediatek: allow the MT7629 driver on MT7626
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm/mach-mediatek/Kconfig   | 2 +-
+ drivers/pinctrl/mediatek/Kconfig | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm/mach-mediatek/Kconfig b/arch/arm/mach-mediatek/Kconfig
+index 934853d12..e68b3fd26 100644
+--- a/arch/arm/mach-mediatek/Kconfig
++++ b/arch/arm/mach-mediatek/Kconfig
+@@ -28,7 +28,7 @@ config MACH_MT7623
+ 	default ARCH_MEDIATEK
+ 
+ config MACH_MT7626
+-	bool "Experimental MediaTek MT7626 RAM bring-up"
++	bool "MediaTek MT7626 SoCs support"
+ 	select HAVE_ARM_ARCH_TIMER
+ 
+ config MACH_MT7629
+diff --git a/drivers/pinctrl/mediatek/Kconfig b/drivers/pinctrl/mediatek/Kconfig
+index 7af287252..be864bfc5 100644
+--- a/drivers/pinctrl/mediatek/Kconfig
++++ b/drivers/pinctrl/mediatek/Kconfig
+@@ -106,9 +106,9 @@ config PINCTRL_MT7623
+ 
+ config PINCTRL_MT7629
+ 	bool "MediaTek MT7629 pin control"
+-	depends on MACH_MT7629 || COMPILE_TEST
++	depends on MACH_MT7626 || MACH_MT7629 || COMPILE_TEST
+ 	depends on OF
+-	default MACH_MT7629
++	default MACH_MT7626 || MACH_MT7629
+ 	select PINCTRL_MTK_MOORE
+ 
+ config PINCTRL_MT8135
+-- 
+2.43.0
+

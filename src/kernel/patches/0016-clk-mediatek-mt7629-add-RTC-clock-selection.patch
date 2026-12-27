@@ -1,0 +1,71 @@
+From 9fc4c06561afded26a88335368011c796a11ceca Mon Sep 17 00:00:00 2001
+From: Chuanhong Guo <gch981213@gmail.com>
+Date: Thu, 24 Dec 2026 17:58:29 +0000
+Subject: [PATCH] clk: mediatek: mt7629: add RTC clock selection
+
+CLK_MODE bits 3:2 select the RTC clock source. Selector 0 uses the
+40 MHz crystal divided by 1024, while selector 3 divides it by 1221
+to provide approximately 32.76 kHz. The integrated Wi-Fi needs this
+/1221 source.
+
+Signed-off-by: Chuanhong Guo <gch981213@gmail.com>
+[a8: 6c0e5566fbe9 and 65a8aed9a5e8 of github.com/981213/linux branch
+ mt7629-fixes, squashed and carried back to 6.12. MT7626 evidence: the
+ hardware-tested Archer C80 driver sets bits 3:2 of 0x10210000 before it
+ starts the Wi-Fi MCU.]
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/clk/mediatek/clk-mt7629.c      | 7 +++++++
+ include/dt-bindings/clock/mt7629-clk.h | 4 +++-
+ 2 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/mediatek/clk-mt7629.c b/drivers/clk/mediatek/clk-mt7629.c
+index baf94e7be..51f1d5d28 100644
+--- a/drivers/clk/mediatek/clk-mt7629.c
++++ b/drivers/clk/mediatek/clk-mt7629.c
+@@ -285,6 +285,10 @@ static const char * const infra_mux1_parents[] = {
+ 	"armpll"
+ };
+ 
++static const char * const rtc_parents[] = {
++	"rtc", "clk_null", "clk_null", "rtc_32k"
++};
++
+ static const struct mtk_gate_regs apmixed_cg_regs = {
+ 	.set_ofs = 0x8,
+ 	.clr_ofs = 0x8,
+@@ -367,6 +371,7 @@ static const struct mtk_fixed_factor top_divs[] = {
+ 	FACTOR(CLK_TOP_ETH_500M, "eth_500m", "eth1pll", 1, 1),
+ 	FACTOR(CLK_TOP_TXCLK_SRC_PRE, "txclk_src_pre", "sgmiipll_d2", 1, 1),
+ 	FACTOR(CLK_TOP_RTC, "rtc", "clkxtal", 1, 1024),
++	FACTOR(CLK_TOP_RTC_32K, "rtc_32k", "clkxtal", 1, 1221),
+ 	FACTOR(CLK_TOP_PWM_QTR_26M, "pwm_qtr_26m", "clkxtal", 1, 1),
+ 	FACTOR(CLK_TOP_CPUM_TCK_IN, "cpum_tck_in", "cpum_tck", 1, 1),
+ 	FACTOR(CLK_TOP_TO_USB3_DA_TOP, "to_usb3_da_top", "clkxtal", 1, 1),
+@@ -458,6 +463,8 @@ static struct mtk_composite infra_muxes[] = {
+ };
+ 
+ static struct mtk_composite top_muxes[] = {
++	/* CLK_MODE */
++	MUX(CLK_TOP_RTC_SEL, "rtc_sel", rtc_parents, 0x000, 2, 2),
+ 	/* CLK_CFG_0 */
+ 	MUX_GATE(CLK_TOP_AXI_SEL, "axi_sel", axi_parents,
+ 		 0x040, 0, 3, 7),
+diff --git a/include/dt-bindings/clock/mt7629-clk.h b/include/dt-bindings/clock/mt7629-clk.h
+index ad8e6d7f0..aa94a398a 100644
+--- a/include/dt-bindings/clock/mt7629-clk.h
++++ b/include/dt-bindings/clock/mt7629-clk.h
+@@ -115,7 +115,9 @@
+ #define CLK_TOP_CRYPTO_SEL		105
+ #define CLK_TOP_SGMII_REF_1_SEL		106
+ #define CLK_TOP_10M_SEL			107
+-#define CLK_TOP_NR_CLK			108
++#define CLK_TOP_RTC_32K			108
++#define CLK_TOP_RTC_SEL			109
++#define CLK_TOP_NR_CLK			110
+ 
+ /* INFRACFG */
+ #define CLK_INFRA_MUX1_SEL		0
+-- 
+2.43.0
+

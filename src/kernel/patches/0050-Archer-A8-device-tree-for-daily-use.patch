@@ -1,0 +1,55 @@
+From 3859f6a603a5b0c96f2c4db8b2311427d0be136b Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sat, 26 Dec 2026 11:27:04 +0000
+Subject: [PATCH 50/50] Archer A8: device tree for daily use
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/mediatek/Makefile           |  1 +
+ .../mt7626-tplink-archer-a8-v1-daily.dts      | 22 +++++++++++++++++++
+ 2 files changed, 23 insertions(+)
+ create mode 100644 arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-daily.dts
+
+diff --git a/arch/arm/boot/dts/mediatek/Makefile b/arch/arm/boot/dts/mediatek/Makefile
+index 55cc068e5..03058e532 100644
+--- a/arch/arm/boot/dts/mediatek/Makefile
++++ b/arch/arm/boot/dts/mediatek/Makefile
+@@ -4,6 +4,7 @@ dtb-$(CONFIG_MACH_MT7626) += \
+ 	mt7626-tplink-archer-a8-v1.dtb \
+ 	mt7626-tplink-archer-a8-v1-wired.dtb \
+ 	mt7626-tplink-archer-a8-v1-uplink.dtb \
++	mt7626-tplink-archer-a8-v1-daily.dtb \
+ 	mt7626-tplink-archer-a8-v1-inherit.dtb \
+ 	mt7626-tplink-archer-a8-v1-diag.dtb \
+ 	mt7626-tplink-archer-a8-v1-backup.dtb
+diff --git a/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-daily.dts b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-daily.dts
+new file mode 100644
+index 000000000..1e68e4a7e
+--- /dev/null
++++ b/arch/arm/boot/dts/mediatek/mt7626-tplink-archer-a8-v1-daily.dts
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * For daily use, with Wi-Fi. The log is kept in RAM across a restart and the
++ * radio driver only starts when user space asks.
++ */
++#include "mt7626-tplink-archer-a8-v1.dts"
++
++/ {
++	chosen {
++		/* A driver that hangs while it holds its device also hangs an
++		 * orderly restart. Keep the watchdog running until the reset.
++		 */
++		bootargs = "earlycon=a8ram,mmio,0x41a04000,0x1c000 keep_bootcon watchdog.stop_on_reboot=0";
++	};
++
++	leds {
++		/* blinks until the router program says that it is ready */
++		led-power {
++			linux,default-trigger = "timer";
++		};
++	};
++};
+-- 
+2.43.0
+

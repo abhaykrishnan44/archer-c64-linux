@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run a command in the build container with the project's own Rust toolchain. NET=1 allows downloads.
+N="--network none"; [ -n "$NET" ] && N=""
+R=$(cd "$(dirname "$0")/../.." && pwd)
+exec docker run --rm --name "a8-us-rs-$$" --cpus "${CPUS:-3}" --memory 1800m $N -u "$(id -u):$(id -g)" \
+  -e HOME=/tmp -e RUSTUP_HOME=/w/build/rust/rustup -e CARGO_HOME=/w/build/rust/cargo \
+  -e PATH=/w/build/rust/cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+  -v "$R:/w" -w "${WD:-/w/src/userspace}" "${A8_IMAGE:-a8-build}" nice -n 15 "$@"

@@ -1,0 +1,44 @@
+From f4c5741a2627fefe60bb4ec2e0b6b554fa58e3cf Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Sat, 26 Dec 2026 17:21:24 +0000
+Subject: [PATCH 54/56] mac80211, net: dsa: merge forwarded packets as lists by
+ default
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ net/dsa/user.c       | 3 ++-
+ net/mac80211/iface.c | 4 ++++
+ 2 files changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/net/dsa/user.c b/net/dsa/user.c
+index 06267c526..dbebec071 100644
+--- a/net/dsa/user.c
++++ b/net/dsa/user.c
+@@ -2653,7 +2653,8 @@ void dsa_user_setup_tagger(struct net_device *user)
+ 
+ 	p->xmit = cpu_dp->tag_ops->xmit;
+ 
+-	user->features = conduit->vlan_features | NETIF_F_HW_TC;
++	user->features = conduit->vlan_features | NETIF_F_HW_TC |
++			 NETIF_F_GRO_FRAGLIST;
+ 	user->hw_features |= NETIF_F_HW_TC;
+ 	if (user->needed_tailroom)
+ 		user->features &= ~(NETIF_F_SG | NETIF_F_FRAGLIST);
+diff --git a/net/mac80211/iface.c b/net/mac80211/iface.c
+index 155c62691..f3bf6705d 100644
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -2292,6 +2292,10 @@ int ieee80211_if_add(struct ieee80211_local *local, const char *name,
+ 			sdata->u.mgd.use_4addr = params->use_4addr;
+ 
+ 		ndev->features |= local->hw.netdev_features;
++		/* this is a router: merge packets for forwarding as lists,
++		 * without copying and new checksums
++		 */
++		ndev->features |= NETIF_F_GRO_FRAGLIST;
+ 		ndev->priv_flags |= IFF_LIVE_ADDR_CHANGE;
+ 		ndev->hw_features |= ndev->features &
+ 					MAC80211_SUPPORTED_FEATURES_TX;
+-- 
+2.43.0
+

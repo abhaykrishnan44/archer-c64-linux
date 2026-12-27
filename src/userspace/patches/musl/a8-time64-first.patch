@@ -1,0 +1,178 @@
+Always try the 64-bit time system calls first. musl uses the old 32-bit ones for small values, and a kernel
+without CONFIG_COMPAT_32BIT_TIME answers those with ENOSYS: sleeps return at once, the clock cannot be set.
+
+--- a/src/mq/mq_timedreceive.c
++++ b/src/mq/mq_timedreceive.c
+@@ -2,7 +2,7 @@
+ #include <errno.h>
+ #include "syscall.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ #define CLAMP(x) (int)(IS32BIT(x) ? (x) : 0x7fffffffU+((0ULL+(x))>>63))
+ 
+ ssize_t mq_timedreceive(mqd_t mqd, char *restrict msg, size_t len, unsigned *restrict prio, const struct timespec *restrict at)
+--- a/src/mq/mq_timedsend.c
++++ b/src/mq/mq_timedsend.c
+@@ -2,7 +2,7 @@
+ #include <errno.h>
+ #include "syscall.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ #define CLAMP(x) (int)(IS32BIT(x) ? (x) : 0x7fffffffU+((0ULL+(x))>>63))
+ 
+ int mq_timedsend(mqd_t mqd, const char *msg, size_t len, unsigned prio, const struct timespec *at)
+--- a/src/signal/sigtimedwait.c
++++ b/src/signal/sigtimedwait.c
+@@ -2,7 +2,7 @@
+ #include <errno.h>
+ #include "syscall.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ #define CLAMP(x) (int)(IS32BIT(x) ? (x) : 0x7fffffffU+((0ULL+(x))>>63))
+ 
+ static int do_sigtimedwait(const sigset_t *restrict mask, siginfo_t *restrict si, const struct timespec *restrict ts)
+--- a/src/thread/__timedwait.c
++++ b/src/thread/__timedwait.c
+@@ -5,7 +5,7 @@
+ #include "syscall.h"
+ #include "pthread_impl.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ #define CLAMP(x) (int)(IS32BIT(x) ? (x) : 0x7fffffffU+((0ULL+(x))>>63))
+ 
+ static int __futex4_cp(volatile void *addr, int op, int val, const struct timespec *to)
+--- a/src/thread/pthread_mutex_timedlock.c
++++ b/src/thread/pthread_mutex_timedlock.c
+@@ -1,6 +1,6 @@
+ #include "pthread_impl.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ #define CLAMP(x) (int)(IS32BIT(x) ? (x) : 0x7fffffffU+((0ULL+(x))>>63))
+ 
+ static int __futex4(volatile void *addr, int op, int val, const struct timespec *to)
+--- a/src/ipc/semtimedop.c
++++ b/src/ipc/semtimedop.c
+@@ -4,7 +4,7 @@
+ #include "syscall.h"
+ #include "ipc.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ #define CLAMP(x) (int)(IS32BIT(x) ? (x) : 0x7fffffffU+((0ULL+(x))>>63))
+ 
+ #if !defined(SYS_semtimedop) && !defined(SYS_ipc) || \
+--- a/src/network/recvmmsg.c
++++ b/src/network/recvmmsg.c
+@@ -5,7 +5,7 @@
+ #include <time.h>
+ #include "syscall.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ #define CLAMP(x) (int)(IS32BIT(x) ? (x) : 0x7fffffffU+((0ULL+(x))>>63))
+ 
+ hidden void __convert_scm_timestamps(struct msghdr *, socklen_t);
+--- a/src/network/setsockopt.c
++++ b/src/network/setsockopt.c
+@@ -3,7 +3,7 @@
+ #include <errno.h>
+ #include "syscall.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ #define CLAMP(x) (int)(IS32BIT(x) ? (x) : 0x7fffffffU+((0ULL+(x))>>63))
+ 
+ int setsockopt(int fd, int level, int optname, const void *optval, socklen_t optlen)
+--- a/src/time/timer_settime.c
++++ b/src/time/timer_settime.c
+@@ -2,7 +2,7 @@
+ #include <limits.h>
+ #include "pthread_impl.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ 
+ int timer_settime(timer_t t, int flags, const struct itimerspec *restrict val, struct itimerspec *restrict old)
+ {
+--- a/src/time/clock_nanosleep.c
++++ b/src/time/clock_nanosleep.c
+@@ -2,7 +2,7 @@
+ #include <errno.h>
+ #include "syscall.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ #define CLAMP(x) (int)(IS32BIT(x) ? (x) : 0x7fffffffU+((0ULL+(x))>>63))
+ 
+ int __clock_nanosleep(clockid_t clk, int flags, const struct timespec *req, struct timespec *rem)
+--- a/src/time/clock_settime.c
++++ b/src/time/clock_settime.c
+@@ -2,7 +2,7 @@
+ #include <errno.h>
+ #include "syscall.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ 
+ int clock_settime(clockid_t clk, const struct timespec *ts)
+ {
+--- a/src/select/pselect.c
++++ b/src/select/pselect.c
+@@ -4,7 +4,7 @@
+ #include <errno.h>
+ #include "syscall.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ #define CLAMP(x) (int)(IS32BIT(x) ? (x) : 0x7fffffffU+((0ULL+(x))>>63))
+ 
+ int pselect(int n, fd_set *restrict rfds, fd_set *restrict wfds, fd_set *restrict efds, const struct timespec *restrict ts, const sigset_t *restrict mask)
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -4,7 +4,7 @@
+ #include <errno.h>
+ #include "syscall.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ #define CLAMP(x) (int)(IS32BIT(x) ? (x) : 0x7fffffffU+((0ULL+(x))>>63))
+ 
+ int select(int n, fd_set *restrict rfds, fd_set *restrict wfds, fd_set *restrict efds, struct timeval *restrict tv)
+--- a/src/select/ppoll.c
++++ b/src/select/ppoll.c
+@@ -4,7 +4,7 @@
+ #include <errno.h>
+ #include "syscall.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ #define CLAMP(x) (int)(IS32BIT(x) ? (x) : 0x7fffffffU+((0ULL+(x))>>63))
+ 
+ int ppoll(struct pollfd *fds, nfds_t n, const struct timespec *to, const sigset_t *mask)
+--- a/src/linux/timerfd.c
++++ b/src/linux/timerfd.c
+@@ -2,7 +2,7 @@
+ #include <errno.h>
+ #include "syscall.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ 
+ int timerfd_create(int clockid, int flags)
+ {
+--- a/src/stat/utimensat.c
++++ b/src/stat/utimensat.c
+@@ -4,7 +4,7 @@
+ #include <errno.h>
+ #include "syscall.h"
+ 
+-#define IS32BIT(x) !((x)+0x80000000ULL>>32)
++#define IS32BIT(x) 0 /* kernels without COMPAT_32BIT_TIME have only the 64-bit calls */
+ #define NS_SPECIAL(ns) ((ns)==UTIME_NOW || (ns)==UTIME_OMIT)
+ 
+ int utimensat(int fd, const char *path, const struct timespec times[2], int flags)

@@ -1,0 +1,28 @@
+From a080fa305cda2e8a86850c39ddfaf2b97271b4eb Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Thu, 24 Dec 2026 18:35:29 +0000
+Subject: [PATCH] net: dsa: realtek: rtl8365mb: fix type in state dump
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/dsa/realtek/rtl8365mb_main.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/dsa/realtek/rtl8365mb_main.c b/drivers/net/dsa/realtek/rtl8365mb_main.c
+index f5bed5dcc..3b5785078 100644
+--- a/drivers/net/dsa/realtek/rtl8365mb_main.c
++++ b/drivers/net/dsa/realtek/rtl8365mb_main.c
+@@ -3083,8 +3083,8 @@ static ssize_t a8_regs_show(struct device *dev, struct device_attribute *attr,
+ 	for (p = 0; p < 5; p++) {
+ 		n += sysfs_emit_at(buf, n, "phy %d:", p);
+ 		for (i = 0; i < ARRAY_SIZE(phy); i++)
+-			if (!rtl8365mb_phy_ocp_read(priv, p, phy[i], &val))
+-				n += sysfs_emit_at(buf, n, " %04x=%04x", phy[i], val);
++			if (!rtl8365mb_phy_ocp_read(priv, p, phy[i], &v))
++				n += sysfs_emit_at(buf, n, " %04x=%04x", phy[i], v);
+ 		n += sysfs_emit_at(buf, n, "\n");
+ 	}
+ 	return n;
+-- 
+2.43.0
+
