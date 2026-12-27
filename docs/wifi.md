@@ -2,7 +2,7 @@
 
 The radio of the MT7626 runs with Linux's own `mt76` driver, module `mt7615`, and patches 0034-0036, 0042-0044, 0047, 0049, 0053 and 0058. On the real router both bands work at the same time, as access point (WPA3 on 2.4 GHz) and as client of another network (WPA2 on 5 GHz).
 
-Comments in the code say how each fact is known: PROVEN, VENDOR (read from the behaviour or machine code of TP-Link's firmware), or INFERRED.
+Comments in the code say how each fact is known: PROVEN, VENDOR (from TP-Link's released firmware: read in its disassembled machine code, or seen while running parts of it in an emulator), or INFERRED.
 
 ## Compared with the chips that mt76 already knows
 

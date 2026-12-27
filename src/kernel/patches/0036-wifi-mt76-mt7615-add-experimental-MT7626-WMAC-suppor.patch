@@ -71,7 +71,7 @@ index 1ab143914..52551f280 100644
 +	  The firmware is not redistributable. It has to be extracted from the
 +	  router vendor's own update file.
 +
-+	  This has never run on hardware. If unsure, say N.
++	  Tested on one Archer A8 v1.6 only. If unsure, say N.
 +
  config MT7663_USB_SDIO_COMMON
  	tristate

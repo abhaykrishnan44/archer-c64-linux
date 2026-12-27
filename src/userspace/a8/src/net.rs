@@ -2,7 +2,7 @@
 //! Interfaces, addresses, routes, neighbours and traffic shaping over rtnetlink.
 use crate::nl::*;
 use std::io::{ErrorKind, Result};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 #[derive(Clone, Default)]
 pub struct Link { pub idx: u32, pub name: String, pub mac: [u8; 6], pub up: bool, pub carrier: bool, pub master: u32, pub mtu: u32, pub rx: u64, pub tx: u64 }
@@ -28,6 +28,13 @@ fn tcm(idx: u32, handle: u32, parent: u32, info: u32) -> Vec<u8> {
     for x in [idx, handle, parent, info] { b.extend_from_slice(&x.to_ne_bytes()) }
     b
 }
+
+/// Whose packets a policy rule is about: those that arrive on an interface, or those of a local user.
+#[derive(Clone, Copy)]
+pub enum Who<'a> { From(&'a str), User(u32) }
+/// `Near`: the main table without its default route, if given only for one network. `Nowhere`: unreachable.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Way { Near(Option<(Ipv4Addr, u8)>), Table(u32), Nowhere }
 
 impl Net {
     pub fn new() -> Result<Net> { Ok(Net(Sock::new(0)?)) }
@@ -110,12 +117,19 @@ impl Net {
             let _ = self.0.one(Msg::new(25, ACK).raw(&b));
         }
     }
-    /// Policy rule: packets arriving on `iif` look at `table`; `suppress` skips default routes in it.
-    pub fn rule(&mut self, add: bool, v6: bool, prio: u32, iif: &str, table: u32, suppress: bool) -> Result<()> {
-        let mut m = Msg::new(if add { 32 } else { 33 }, ACK | if add { CREATE | EXCL } else { 0 }).raw(&[if v6 { 10 } else { 2 }, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
-        m.str(3, iif).u32(6, prio).u32(15, table);
-        if suppress { m.u32(14, 0); }
+    /// Policy rule: where packets of `who` look for their way.
+    pub fn rule(&mut self, v6: bool, prio: u32, who: Who, to: Way) -> Result<()> {
+        let near = if let Way::Near(n) = to { n } else { None };
+        let mut m = Msg::new(32, ACK | CREATE | EXCL).raw(&[if v6 { 10 } else { 2 }, near.map_or(0, |n| n.1), 0, 0, 0, 0, 0, if to == Way::Nowhere { 7 } else { 1 }, 0, 0, 0, 0]);
+        if let Some((a, _)) = near { m.attr(1, &a.octets()); }
+        m.u32(6, prio);
+        match who { Who::From(iif) => { m.str(3, iif); } Who::User(u) => { m.attr(20, &[u.to_ne_bytes(), u.to_ne_bytes()].concat()); } }
+        match to { Way::Near(_) => { m.u32(15, 254).u32(14, 0); } Way::Table(t) => { m.u32(15, t); } Way::Nowhere => {} }
         exists_ok(self.0.one(m)).map(|_| ())
+    }
+    /// Remove every policy rule with this priority.
+    pub fn no_rules(&mut self, v6: bool, prio: u32) {
+        while { let mut m = Msg::new(33, ACK).raw(&[if v6 { 10 } else { 2 }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); m.u32(6, prio); self.0.one(m).is_ok() } {}
     }
     pub fn neigh(&mut self) -> Vec<Neigh> {
         let r = self.0.one(Msg::new(30, DUMP).raw(&[0; 12])).unwrap_or_default();

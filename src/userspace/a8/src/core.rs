@@ -4,7 +4,7 @@
 use crate::conf::{self, Conf, K, MASK};
 use crate::flash::{self, Store};
 use crate::json::{self, Obj};
-use crate::net::{Addr, Net, sysctl};
+use crate::net::{Addr, Net, Way, Who, sysctl};
 use crate::nft;
 use crate::svc::{self, Radio, Running, Wan};
 use crate::sys::{self, IN, PollFd};
@@ -51,7 +51,7 @@ enum Later { Reboot, Factory, Flash }
 struct Core {
     c: Conf, store: Store, dirty: bool, net: Net, run: Vec<Running>, once: Vec<(Child, &'static str)>,
     phys: String, ports: Vec<String>, mac: [u8; 6], pin: Option<String>, radios: Vec<Radio>,
-    v4: V4, v6: V6, ppp6: bool, carrier: bool, since: Instant, go6: bool, image_at: Instant, sess: Vec<Sess>, tries: Vec<Try>,
+    v4: V4, v6: V6, ppp6: bool, carrier: bool, since: Instant, go6: bool, image_at: Instant, sess: Vec<Sess>, tries: Vec<Try>, wrong: (u32, Instant), fence: Option<Option<(Ipv4Addr, u8)>>,
     log: VecDeque<String>, log_size: usize, pipe: Option<std::io::PipeWriter>,
     clock: Clock, vpn_ep: Option<SocketAddr>, vpn_try: Option<Instant>, sig: [u64; 3], image: Option<File>, later: Option<(Later, Instant)>, wifi: String, wifi_at: Instant,
     lists: Option<Instant>, lists_ok: bool, boot: Instant, fw_error: bool, button: Option<Instant>, apply: Option<Instant>,
@@ -167,7 +167,7 @@ impl Core {
         // The last start with exactly this firmware and these radio duties never got as far as "it works": do not try again by itself.
         if self.c.get("radio.state") == format!("try {}", self.duty()) { self.wifi = HELD.into(); self.logs("Wi-Fi: not started, because the last start of the radio ended in a restart"); return }
         self.guard();
-        self.wifi = "starting".into(); self.wifi_at = Instant::now(); let c = self.c.get("wifi.country").to_string(); self.spawn(vec!["/sbin/a8".into(), "radio".into(), c], "radio", 300) }
+        self.wifi = "starting".into(); self.wifi_at = Instant::now(); self.spawn(vec!["/sbin/a8".into(), "radio".into(), svc::COUNTRY.into()], "radio", 300) }
     /// Names this firmware and what it asks of the radio.
     fn duty(&self) -> String { format!("{:016x}", sig(&(VERSION, built(), fs::read_to_string("/proc/version").unwrap_or_default(), self.up(), self.c.get("uplink.band")))) }
     /// Before the radio does something for the first time: leave a note on the flash chip. If the router dies now, the next
@@ -292,7 +292,28 @@ impl Core {
         Ok(())
     }
     /// Bring everything in line with the settings and the current connection state. Safe to call any time.
-    fn refresh(&mut self) { if let Err(e) = self.refresh_net() { self.logs(&format!("network set-up problem: {e}")) } self.services(); self.extras() }
+    /// Everything through the VPN: home, guests, incoming WireGuard devices, and the program that looks up names.
+    /// Own networks first, then table 51, and if that has no way, none at all. Lookups may only go to a server at home.
+    /// The rules are there before the programs start, and stay in place while other settings change.
+    fn fence(&mut self) -> Result<()> {
+        let on = svc::only_vpn(&self.c).then(|| { let (a, l) = svc::lan(&self.c); (Ipv4Addr::from(u32::from(a) & conf::mask(l)), l) });
+        if self.fence == Some(on) { return Ok(()) }
+        self.fence = None;
+        let from = [Who::From("br-lan"), Who::From("br-guest"), Who::From("wg0")];
+        for v6 in [false, true] {
+            if on.is_none() { for p in [100, 101, 102] { self.net.no_rules(v6, p) } continue }
+            for who in from.into_iter().chain([Who::User(crate::dns::USER)]) {
+                self.net.rule(v6, 102, who, Way::Nowhere)?;
+                self.net.rule(v6, 101, who, Way::Table(51))?;
+            }
+            self.net.no_rules(v6, 100);
+            for who in from { self.net.rule(v6, 100, who, Way::Near(None))? }
+            if !v6 { self.net.rule(v6, 100, Who::User(crate::dns::USER), Way::Near(on))? }
+        }
+        self.fence = Some(on);
+        Ok(())
+    }
+    fn refresh(&mut self) { if let Err(e) = self.fence() { self.logs(&format!("VPN rules could not be set, name lookups stopped: {e}")) } if let Err(e) = self.refresh_net() { self.logs(&format!("network set-up problem: {e}")) } self.services(); self.extras() }
     fn refresh_net(&mut self) -> Result<()> {
         let c = self.c.clone();
         let (ip, len) = svc::lan(&c);
@@ -370,15 +391,20 @@ impl Core {
             Err(e) => { self.fw_error = true; self.logs(&format!("FIREWALL could not be loaded, internet sharing stopped: {e}")) }
         }
     }
+    fn isp_dns(&self) -> Vec<IpAddr> {
+        let mut dns = if self.v4.clash { vec![] } else { self.v4.dns.clone() };
+        dns.extend(self.v6.dns.iter().take(2));
+        dns
+    }
     fn services(&mut self) {
         let c = &self.c;
         let dev = self.wan().to_string();
-        let mut dns = if self.v4.clash { vec![] } else { self.v4.dns.clone() };
-        dns.extend(self.v6.dns.iter().take(2));
+        let dns = self.isp_dns();
         let w = Wan { dns: &dns };
         let own = svc::own_dns(c);
         let mut want = vec![svc::web(c), svc::dnsmasq(c, &w, own)];
-        if own { want.push(svc::dns(c, &w)) }
+        // not before the rules that keep its lookups inside the VPN
+        if own && (!svc::only_vpn(c) || self.fence.flatten().is_some()) { want.push(svc::dns(c, &w)) }
         if !self.up() || self.join.phy.is_some() { want.extend(svc::wan(c, self.l2(), self.mtu())) }
         if c.on("wan.ip6") && self.go6 && (dev != "ppp0" || self.ppp6) { want.push(svc::dhcp6(&dev)) }
         if self.up() && self.join.phy.is_some() && let Some(r) = self.radios.iter().find(|r| r.five == (c.get("uplink.band") == "5")) { want.push(svc::uplink(c, &r.chans, &mac_s(&self.up_mac()))) }
@@ -391,7 +417,7 @@ impl Core {
     /// WireGuard and traffic shaping: only touched when their own settings change.
     fn extras(&mut self) {
         let c = self.c.clone();
-        let list: Vec<_> = c.iter().filter(|(k, _)| k.starts_with("wg.") || k.starts_with("vpn.") || k.starts_with("setup")).collect();
+        let list: Vec<_> = c.iter().filter(|(k, _)| k.starts_with("wg.") || k.starts_with("vpn.") && *k != "vpn.dns" || k.starts_with("setup")).collect();
         let s = sig(&(list, self.vpn_ep));
         if s != self.sig[1] { self.sig[1] = s; if let Err(e) = self.wireguard(&c) { self.logs(&format!("WireGuard: {e}")); self.sig[1] = 0 } }
         let link = self.net.link(self.wan().to_string().as_str()).map(|l| l.idx);
@@ -408,7 +434,6 @@ impl Core {
             self.net.up(i, true)?;
         } else { self.net.delete("wg0") }
         let vpn = c.on("vpn.on") && self.ready();
-        for v6 in [false, true] { for (p, sup) in [(100, true), (101, false)] { let all = vpn && c.on("vpn.all"); while self.net.rule(false, v6, p, "br-lan", if sup { 254 } else { 51 }, sup).is_ok() {} if all { self.net.rule(true, v6, p, "br-lan", if sup { 254 } else { 51 }, sup)? } } }
         if !vpn { self.net.delete("wgvpn"); self.vpn_ep = None; return Ok(()) }
         let (Some(k), Some(pk)) = (conf::key32(c.get("vpn.key")), conf::key32(c.get("vpn.peer"))) else { return Ok(()) };
         let nets: Vec<(IpAddr, u8)> = c.get("vpn.nets").split(',').filter_map(|n| conf::cidr(n.trim())).collect();
@@ -483,11 +508,13 @@ impl Core {
         self.sess.push(Sess { tok, ip: ip.into(), seen: Instant::now(), born: Instant::now() });
         (200, hex(&tok), "{}".into())
     }
-    /// Slow down guessing: after 5 wrong passwords from one address, 30 s pause, doubling up to 15 min.
+    /// Slow down guessing: after 5 wrong passwords from one address, 30 s pause, doubling up to 15 min. Changing the
+    /// address does not help: after 20 from all together only one more a minute. Open sessions are not affected.
     fn locked(&self, ip: &str) -> Option<u64> {
-        let t = self.tries.iter().find(|t| t.ip == ip)?;
+        let all = spare(self.wrong.0, self.wrong.1.elapsed().as_secs()).err();
+        let Some(t) = self.tries.iter().find(|t| t.ip == ip) else { return all };
         let pause = if t.n < 5 { 0 } else { (30u64 << (t.n - 5).min(5)).min(900) };
-        pause.checked_sub(t.at.elapsed().as_secs()).filter(|s| *s > 0)
+        pause.checked_sub(t.at.elapsed().as_secs()).filter(|s| *s > 0).max(all)
     }
     fn password(&mut self, ip: &str, pw: &str) -> std::result::Result<(), Reply> {
         if let Some(s) = self.locked(ip) { return Err(err(429, &format!("too many wrong passwords, wait {s} seconds"))) }
@@ -495,6 +522,7 @@ impl Core {
         self.tries.retain(|t| t.at.elapsed() < Duration::from_secs(3600));
         if let Some(t) = self.tries.iter_mut().find(|t| t.ip == ip) { t.n += 1; t.at = Instant::now() }
         else { if self.tries.len() >= 64 { self.tries.remove(0); } self.tries.push(Try { ip: ip.into(), n: 1, at: Instant::now() }) }
+        self.wrong = (spare(self.wrong.0, self.wrong.1.elapsed().as_secs()).unwrap_or(19) + 1, Instant::now());
         self.logs(&format!("wrong admin password from {ip}"));
         Err(err(401, "wrong password"))
     }
@@ -511,10 +539,10 @@ impl Core {
         if ch("wifi.radio") { if self.c.on("wifi.radio") { if self.radios.is_empty() && self.wifi != "starting" { let _ = self.c.set("radio.state", ""); self.start_wifi() } } else { self.radios.clear(); self.wifi = "switched off".into() } }
         if ch("wan.") { if ch("wan.proto") || ch("wan.vlan") || self.c.get("wan.proto") == "pppoe" { self.v4 = V4::default(); self.v6 = no6(); self.ppp6 = false } self.sig[2] = 0; let _ = self.base(); }
         if ch("dns.block") || ch("dns.list") { self.lists = None; self.lists_ok = false; if !self.c.on("dns.block") { let _ = fs::remove_file(crate::dns::LIST); } }
-        if ch("vpn.") { (self.vpn_ep, self.vpn_try) = (None, None) }
+        if ch("vpn.host") { self.vpn_ep = None }
+        if ch("vpn.") { self.vpn_try = None }
         // a changed channel or width: measure (again) if it is automatic
         for r in &mut self.radios { let k = if r.five { ["wifi.chan5", "wifi.width5"] } else { ["wifi.chan2", "wifi.width2"] }; if r.since.is_none() && k.iter().any(|k| ch(k)) { r.auto = None } }
-        if ch("wifi.country") && self.wifi != "starting" && !self.radios.is_empty() { self.start_wifi() }
         if ch("sys.name") { let _ = fs::write("/proc/sys/kernel/hostname", self.c.get("sys.name")); }
         done()
     }
@@ -537,7 +565,7 @@ impl Core {
         let r = match cmd {
             "hello" => { let mut o = Obj::new(); o.b("setup", self.ready()).b("in", self.session(tok, ip)).s("name", self.c.get("sys.name")).s("version", VERSION).b("pin", self.pin.is_some()); ok(o.end()) }
             "login" => { if !self.ready() { err(409, "set-up comes first") } else { match self.password(ip, a("password")) { Ok(()) => { self.logs(&format!("admin logged in from {ip}")); self.login(ip) } Err(e) => e } } }
-            "setup" => self.setup(ip, a("password"), a("ssid"), a("key"), a("country")),
+            "setup" => self.setup(ip, a("password"), a("ssid"), a("key")),
             _ if uid != 0 && !self.session(tok, ip) => err(401, "please log in"),
             "logout" => { if let Some(t) = crate::image::unhex(tok) { self.sess.retain(|s| s.tok != t) } (200, "!".into(), "{}".into()) }
             "session" => done(),
@@ -577,12 +605,12 @@ impl Core {
         };
         (r, None)
     }
-    fn setup(&mut self, ip: &str, pw: &str, ssid: &str, key: &str, country: &str) -> Reply {
+    fn setup(&mut self, ip: &str, pw: &str, ssid: &str, key: &str) -> Reply {
         if self.ready() { return err(409, "already set up") }
         if let Some(m) = weak(pw, self.pin.as_deref()) { return err(400, m) }
         if key == pw { return err(400, "use different passwords for the router and the Wi-Fi") }
         let mut n = self.c.clone();
-        for (k, v) in [("wifi.ssid", ssid), ("wifi.key", key), ("wifi.country", country)] { if !v.is_empty() && let Err(m) = n.set(k, v) { return err(400, &m) } }
+        for (k, v) in [("wifi.ssid", ssid), ("wifi.key", key)] { if !v.is_empty() && let Err(m) = n.set(k, v) { return err(400, &m) } }
         if !self.radios.is_empty() && key.is_empty() { return err(400, "choose a Wi-Fi password") }
         let _ = n.set("admin.pass", &pwhash(pw));
         let _ = n.set("setup.done", "1");
@@ -779,7 +807,7 @@ impl Core {
             self.vpn_try = Some(Instant::now());
             let t = now() as u64;
             let quiet = Wg::new().map(|mut w| w.stats("wgvpn")).unwrap_or_default().iter().all(|s| s.seen == 0 || t.saturating_sub(s.seen) > 180);
-            if quiet { self.spawn(vec!["/sbin/a8".into(), "resolve".into(), self.c.get("vpn.host").into()], "resolve", 300) }
+            if quiet { let s = svc::upstreams(&self.c, &Wan { dns: &self.isp_dns() }, false); self.spawn(vec!["/sbin/a8".into(), "resolve".into(), self.c.get("vpn.host").into(), s], "resolve", 300) }
         }
         self.lights();
     }
@@ -940,7 +968,7 @@ pub fn main() -> Result<()> {
     let (c, bad) = Conf::parse(text.as_deref().unwrap_or(""));
     let t0 = Instant::now();
     let mut k = Core {
-        c, store, dirty: false, net: Net::new()?, run: vec![], once: vec![], phys: String::new(), ports: vec![], mac: [0; 6], pin: None, radios: vec![], v4: V4::default(), v6: no6(), ppp6: false, carrier: false, since: t0, go6: false, image_at: t0, sess: vec![], tries: vec![],
+        c, store, dirty: false, net: Net::new()?, run: vec![], once: vec![], phys: String::new(), ports: vec![], mac: [0; 6], pin: None, radios: vec![], v4: V4::default(), v6: no6(), ppp6: false, carrier: false, since: t0, go6: false, image_at: t0, sess: vec![], tries: vec![], wrong: (0, t0), fence: None,
         log: VecDeque::new(), log_size: 0, pipe: Some(wr), clock: Clock { at: t0, net: false, miss: 0, synced: false, next: t0, wait: 4, idx: 0, sock: None }, vpn_ep: None, vpn_try: None, sig: [0; 3], image: None, later: None, wifi: String::new(), wifi_at: t0, lists: None, lists_ok: false, boot: t0, fw_error: true, button: None, apply: None,
         dog: fs::OpenOptions::new().write(true).open("/dev/watchdog").ok(), test: test_limit(&fs::read_to_string("/proc/cmdline").unwrap_or_default()), contact: false, join: Join::default(), prove: None, lamps: [9; 6], air: [false; 2], noradio: fs::read_to_string("/proc/cmdline").unwrap_or_default().split_whitespace().any(|w| w == "a8.noradio"),
     };
@@ -974,6 +1002,11 @@ pub fn main() -> Result<()> {
         if last.elapsed() >= Duration::from_secs(1) { last = Instant::now(); k.feed(); k.tick(); k.lonely(); }
     }
 }
+/// Wrong passwords from all addresses: how many still count when one is forgiven each minute, or how long to wait.
+fn spare(wrong: u32, sec: u64) -> std::result::Result<u32, u64> {
+    let n = wrong.saturating_sub((sec / 60).min(u32::MAX as u64) as u32);
+    if n < 20 { Ok(n) } else { Err((n as u64 - 19) * 60 - sec % 60) }
+}
 #[cfg(test)]
 pub fn v6_fuzz(s: &str) { for a in v6list(Some(s)) { for n in 0..3 { subnet(&a, n); } } }
 #[cfg(test)]
@@ -991,6 +1024,9 @@ mod tests {
         assert_eq!(p.len(), 1);
         assert_eq!(subnet(&p[0], 1).unwrap().to_string(), "2001:db8:0:101::");
         assert!(subnet(&p[0], 256).is_none() && subnet(&Addr::new("2001:db8::".parse().unwrap(), 64), 1).is_none());
+    }
+    #[test] fn all_together() {
+        assert_eq!((spare(0, 0), spare(19, 59), spare(20, 0), spare(20, 59), spare(20, 60), spare(20, 86400)), (Ok(0), Ok(19), Err(60), Err(1), Ok(19), Ok(0)));
     }
     #[test] fn passwords() { assert!(weak("short", None).is_some() && weak("aaaaaaaaaaaa", None).is_some() && weak("my12345678pin", Some("99999999")).is_some() && weak("x-99999999-yz", Some("99999999")).is_some() && weak("blue tractor sings", None).is_none()) }
 }

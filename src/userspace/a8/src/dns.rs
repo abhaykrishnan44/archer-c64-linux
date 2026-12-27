@@ -19,14 +19,15 @@ const HASH: usize = 5;
 #[derive(Clone, PartialEq)]
 struct Up { ip: IpAddr, name: Option<String>, pin: Option<[u8; 32]> }
 #[derive(Default, PartialEq)]
-struct Conf { ups: Vec<Up>, block: bool, deny: Vec<String>, allow: Vec<String> }
-fn conf() -> Conf {
+struct Conf { ups: Vec<Up>, vpn: bool, block: bool, deny: Vec<String>, allow: Vec<String> }
+fn conf(text: &str) -> Conf {
     let mut c = Conf::default();
-    for l in fs::read_to_string(CONF).unwrap_or_default().lines() {
+    for l in text.lines() {
         let mut p = l.split(' ');
         match (p.next(), p.next()) {
             (Some("dot"), Some(ip)) => if let Ok(ip) = ip.parse() { c.ups.push(Up { ip, name: Some(p.next().unwrap_or("").into()), pin: p.next().and_then(crate::conf::key32) }) },
             (Some("plain"), Some(ip)) => if let Ok(ip) = ip.parse() { c.ups.push(Up { ip, name: None, pin: None }) },
+            (Some("vpn"), _) => c.vpn = true,
             (Some("block"), _) => c.block = true,
             (Some("deny"), Some(d)) => c.deny.push(d.to_ascii_lowercase()),
             (Some("allow"), Some(d)) => c.allow.push(d.to_ascii_lowercase()),
@@ -83,13 +84,14 @@ impl Block {
     }
 }
 
-enum From { Udp(SocketAddr), Tcp(u32) }
+enum From { Udp(SocketAddr), Tcp(u32), Own }
 struct Pend { id: u16, orig: [u8; 2], q: Vec<u8>, qlen: usize, from: From, t: Instant, tried: bool }
 struct Cli { n: u32, s: TcpStream, b: Vec<u8>, t: Instant }
 struct Link { t: Tls, out: Vec<u8>, inb: Vec<u8>, since: Instant }
-struct Fwd { c: Conf, block: Block, udp: UdpSocket, plain: Option<UdpSocket>, pend: Vec<Pend>, cli: Vec<Cli>, next: u32, link: Option<Link>, ctx: Option<Ctx>, up: usize, down_until: Instant, blocked: u64, total: u64, heard: Option<Instant> }
+struct Fwd { c: Conf, block: Block, udp: UdpSocket, plain: Option<UdpSocket>, pend: Vec<Pend>, cli: Vec<Cli>, next: u32, link: Option<Link>, ctx: Option<Ctx>, up: usize, down_until: Instant, blocked: u64, total: u64, heard: Option<Instant>, own: Option<Vec<u8>> }
 
 impl Fwd {
+    fn new(c: Conf, udp: UdpSocket) -> Fwd { Fwd { c, block: Block { f: None, n: 0, at: None }, udp, plain: None, pend: Vec::new(), cli: Vec::new(), next: 0, link: None, ctx: None, up: 0, down_until: Instant::now(), blocked: 0, total: 0, heard: None, own: None } }
     fn blocked(&self, n: &str) -> bool {
         if !self.c.block { return false }
         let hit = |l: &[String]| suffixes(n).any(|s| l.iter().any(|d| d == s));
@@ -97,6 +99,7 @@ impl Fwd {
     }
     fn reply(&mut self, to: From, mut a: Vec<u8>, qlen: usize) {
         match to {
+            From::Own => self.own = Some(a),
             From::Udp(p) => { if a.len() > 4096 { a = answer(&a, qlen, 0, true) } let _ = self.udp.send_to(&a, p); }
             From::Tcp(n) => if let Some(c) = self.cli.iter_mut().find(|c| c.n == n) { let mut b = (a.len() as u16).to_be_bytes().to_vec(); b.append(&mut a); let _ = c.s.write_all(&b); }
         }
@@ -172,16 +175,67 @@ impl Fwd {
         }
     }
     fn tick(&mut self) {
-        let c = conf();
-        if c != self.c { if c.ups != self.c.ups { (self.link, self.plain, self.up, self.down_until) = (None, None, 0, Instant::now()) } self.c = c }
+        let c = conf(&fs::read_to_string(CONF).unwrap_or_default());
+        if c != self.c { if c.ups != self.c.ups || c.vpn != self.c.vpn { (self.link, self.plain, self.up, self.down_until) = (None, None, 0, Instant::now()) } self.c = c }
         self.block.refresh();
-        let stuck = self.pend.iter().any(|p| !p.tried && p.t.elapsed() > Duration::from_millis(2500)) && self.link.as_ref().is_none_or(|l| l.since.elapsed() > Duration::from_millis(2500));
-        if stuck && !self.c.ups.is_empty() { self.fail("no answer") }
-        while let Some(i) = self.pend.iter().position(|p| p.t.elapsed() > Duration::from_secs(6)) { let p = self.pend.swap_remove(i); let mut a = answer(&p.q, p.qlen, 2, false); a[..2].copy_from_slice(&p.orig); self.reply(p.from, a, p.qlen) }
+        self.retry();
         self.cli.retain(|c| c.t.elapsed() < Duration::from_secs(20));
         let ok = self.link.as_ref().is_some_and(|l| l.t.ready());
         let _ = fs::write("/run/dns/stat", format!("{} {} {} {} {}", self.total, self.blocked, self.block.n, ok as u8, self.heard.map_or(u32::MAX as u64, |t| t.elapsed().as_secs())));
     }
+    fn retry(&mut self) {
+        let stuck = self.pend.iter().any(|p| !p.tried && p.t.elapsed() > Duration::from_millis(2500)) && self.link.as_ref().is_none_or(|l| l.since.elapsed() > Duration::from_millis(2500));
+        if stuck && !self.c.ups.is_empty() { self.fail("no answer") }
+        while let Some(i) = self.pend.iter().position(|p| p.t.elapsed() > Duration::from_secs(6)) { let p = self.pend.swap_remove(i); let mut a = answer(&p.q, p.qlen, 2, false); a[..2].copy_from_slice(&p.orig); self.reply(p.from, a, p.qlen) }
+    }
+}
+
+/// `a8 resolve name:port servers`: find the VPN server. It must not go through the tunnel, which is not up yet,
+/// so this does not ask our own service, but starts `a8 lookup`, whose packets take the normal way.
+pub fn resolve(host: &str, servers: &str) -> Result<()> {
+    let (name, port) = crate::conf::hostport(host).ok_or(ErrorKind::InvalidInput)?;
+    let ip = match name.parse() { Ok(ip) => Some(ip), Err(_) => String::from_utf8_lossy(&std::process::Command::new("/sbin/a8").args(["lookup", name, servers]).stderr(std::process::Stdio::inherit()).output()?.stdout).trim().parse::<IpAddr>().ok() };
+    crate::web::hook("ev", &format!("resolved {}\n", ip.map_or(String::new(), |ip| SocketAddr::new(ip, port).to_string())))
+}
+pub const USER: u32 = 101;
+const DIRECT: u32 = 103;
+/// `a8 lookup name servers`: print the address, without any rights.
+pub fn lookup(name: &str, servers: &str) -> Result<()> {
+    sys::drop_to(DIRECT)?;
+    let mut f = Fwd::new(conf(servers), UdpSocket::bind("127.0.0.1:0")?);
+    for ty in [1u8, 28] {
+        let mut q = vec![0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        for l in name.trim_end_matches('.').split('.') { q.push(l.len() as u8); q.extend(l.bytes()) }
+        q.extend([0, 0, ty, 0, 1]);
+        f.query(q, From::Own);
+        let end = Instant::now() + Duration::from_secs(8);
+        let mut b = [0u8; 4200];
+        while f.own.is_none() && Instant::now() < end {
+            let mut p = [PollFd { fd: f.link.as_ref().map_or(-1, |l| l.t.sock.as_raw_fd()), events: IN | if f.link.as_ref().is_some_and(|l| l.t.ready() && !l.out.is_empty()) { OUT } else { 0 }, revents: 0 }, PollFd { fd: f.plain.as_ref().map_or(-1, |l| l.as_raw_fd()), events: IN, revents: 0 }];
+            sys::wait(&mut p, 250);
+            while let Some(n) = f.plain.as_ref().and_then(|s| s.recv(&mut b).ok()) { f.response(b[..n].to_vec()) }
+            f.pump();
+            f.retry();
+        }
+        if let Some(ip) = f.own.take().and_then(|a| address(&a, ty)) { println!("{ip}"); break }
+    }
+    Ok(())
+}
+/// First address of the wanted type (1 = IPv4, 28 = IPv6) in an answer.
+fn address(a: &[u8], ty: u8) -> Option<IpAddr> {
+    // the name of a record ends with a zero byte or with a two byte reference
+    let skip = |mut i: usize| -> Option<usize> { loop { match *a.get(i)? { 0 => return Some(i + 1), n if n >= 0xc0 => return Some(i + 2), n => i += n as usize + 1 } } };
+    if a.len() < 12 || a[3] & 15 != 0 || a[4..6] != [0, 1] { return None }
+    let mut i = skip(12)? + 4;
+    for _ in 0..u16::from_be_bytes([a[6], a[7]]) {
+        i = skip(i)?;
+        let h = a.get(i..i + 10)?;
+        let n = u16::from_be_bytes([h[8], h[9]]) as usize;
+        let d = a.get(i + 10..i + 10 + n)?;
+        if h[..4] == [0, ty, 0, 1] { return match ty { 1 => <[u8; 4]>::try_from(d).ok().map(IpAddr::from), _ => <[u8; 16]>::try_from(d).ok().map(IpAddr::from) } }
+        i += 10 + n;
+    }
+    None
 }
 
 pub fn main() -> Result<()> {
@@ -189,8 +243,8 @@ pub fn main() -> Result<()> {
     let tcp = TcpListener::bind("127.0.0.1:5353")?;
     udp.set_nonblocking(true)?;
     tcp.set_nonblocking(true)?;
-    sys::drop_to(101)?;
-    let mut f = Fwd { c: conf(), block: Block { f: None, n: 0, at: None }, udp, plain: None, pend: Vec::new(), cli: Vec::new(), next: 0, link: None, ctx: None, up: 0, down_until: Instant::now(), blocked: 0, total: 0, heard: None };
+    sys::drop_to(USER)?;
+    let mut f = Fwd::new(conf(&fs::read_to_string(CONF).unwrap_or_default()), udp);
     let mut last = Instant::now() - Duration::from_secs(9);
     let mut b = vec![0u8; 4200];
     loop {
@@ -278,7 +332,7 @@ fn fetch(ctx: &Ctx, url: &str, hops: u32, line: &mut dyn FnMut(&str)) -> Result<
 }
 /// `a8 blockget max url...`: download, hash, sort, publish.
 pub fn blockget(args: &[String]) -> Result<()> {
-    sys::drop_to(101)?;
+    sys::drop_to(USER)?;
     let max: usize = args.first().and_then(|a| a.parse().ok()).unwrap_or(100_000);
     let ctx = Ctx::client().ok_or(ErrorKind::Other)?;
     let (mut v, mut over): (Vec<[u8; HASH]>, usize) = (Vec::new(), 0);
@@ -304,6 +358,15 @@ mod tests {
         for n in 0..q.len() { assert!(question(&q[..n]).is_none()) }
         q[12] = 0xc0; assert!(question(&q).is_none());
         assert_eq!(suffixes("a.b.c").collect::<Vec<_>>(), ["a.b.c", "b.c", "c"]);
+    }
+    #[test] fn addresses() {
+        let mut a = vec![0, 1, 0x81, 0x80, 0, 1, 0, 2, 0, 0, 0, 0, 1, b'v', 2, b'e', b'x', 0, 0, 1, 0, 1];
+        a.extend([0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 4, 1, b'w', 0xc0, 14]); // an alias first
+        a.extend([1, b'w', 0xc0, 14, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 7]);
+        assert_eq!(address(&a, 1), Some("192.0.2.7".parse().unwrap()));
+        assert_eq!(address(&a, 28), None);
+        for n in 0..a.len() { assert_eq!(address(&a[..n], 1), None) }
+        a[3] = 0x83; assert_eq!(address(&a, 1), None);
     }
     #[test] fn lines() {
         for (l, w) in [("0.0.0.0 Ads.Example.com # x", Some("ads.example.com")), ("||ads.example.com^", Some("ads.example.com")), ("*.x.org", Some("x.org")), ("plain.example", Some("plain.example")), ("# c", None), ("! c", None), ("@@||ok.com^", None), ("0.0.0.0 0.0.0.0", None), ("localhost", None), ("||a.com^$third-party", None), ("a b c", None)] { assert_eq!(list_line(l).as_deref(), w, "{l}") }

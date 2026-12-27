@@ -15,7 +15,7 @@ pub struct Fw {
     pub open: bool,                 // set-up finished: sharing allowed
     pub ssh: bool, pub ping: bool, pub force_dns: bool,
     pub wg: Option<(&'static str, u16)>, // server interface and port
-    pub vpn: Option<(&'static str, bool)>, // client interface, true = all LAN traffic must use it
+    pub vpn: Option<(&'static str, bool)>, // client interface, true = everything that is passed on must use it
     pub fwd: Vec<Fwd>, pub holes: Vec<Hole>, pub blocked: Vec<[u8; 6]>, pub offload: Vec<String>,
 }
 
@@ -116,21 +116,25 @@ fn build(f: &Fw, offload: bool) -> Vec<Msg> {
     if f.open {
         for m in &f.blocked { b.rule("fwd", r().iif(f.lan).load(0, 6, 6).cmp(0, m).drop()) }
         b.rule("fwd", r().ct(1).drop());
+        // everything through the VPN: nothing else may leave, not even connections from before it was switched on
+        let only_vpn = f.vpn.is_some_and(|v| v.1);
+        let inside = [Some(f.lan), f.guest, f.wg.map(|w| w.0)];
+        if only_vpn { for i in inside.into_iter().flatten() { b.rule("fwd", r().iif(i).oif(&f.wan).reject()) } }
         // keep TCP segments within the path MTU (PPPoE, WireGuard)
         b.rule("fwd", r().l4(TCP).load(2, 13, 1).mask(&[6]).cmp(0, &[2])
             .x("rt", |m| { m.be32(1, 1).be32(2, 3); }).x("byteorder", |m| { m.be32(1, 1).be32(2, 1).be32(3, 1).be32(4, 2).be32(5, 2); })
             .x("exthdr", |m| { m.attr(2, &[2]).be32(3, 2).be32(4, 2).be32(6, 1).be32(7, 1); }));
         if offload { for p in [TCP, UDP] { b.rule("fwd", r().l4(p).ct(2).x("flow_offload", |m| { m.str(1, "ft"); })) } }
         b.rule("fwd", r().ct(6).ok());
-        let only_vpn = f.vpn.is_some_and(|v| v.1);
         if !only_vpn { b.rule("fwd", r().iif(f.lan).oif(&f.wan).ok()) }
         b.rule("fwd", r().iif(f.lan).oif(f.lan).ok());
         if let Some((v, _)) = f.vpn { b.rule("fwd", r().iif(f.lan).oif(v).ok()) }
+        let way_out = match f.vpn { Some((v, true)) => v, _ => f.wan.as_str() };
         if let Some((w, _)) = f.wg {
             b.rule("fwd", r().iif(f.lan).oif(w).ok());
-            for o in [f.lan, f.wan.as_str()] { b.rule("fwd", r().iif(w).oif(o).ok()) }
+            for o in [f.lan, way_out] { b.rule("fwd", r().iif(w).oif(o).ok()) }
         }
-        if let Some(g) = f.guest { b.rule("fwd", r().iif(g).oif(&f.wan).ok()) }
+        if let Some(g) = f.guest { b.rule("fwd", r().iif(g).oif(way_out).ok()) }
         b.rule("fwd", r().iif(&f.wan).dnatted().ok());
         for h in &f.holes { for p in &h.protos { b.rule("fwd", r().iif(&f.wan).oif(f.lan).v6().load(1, 24, 16).cmp(0, &h.to.octets()).l4(*p).dport(h.ports).ok()) } }
         b.rule("fwd", r().iif(f.lan).reject());

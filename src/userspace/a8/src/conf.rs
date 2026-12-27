@@ -32,7 +32,6 @@ pub static DEFS: &[Def] = &[
     // the internet over somebody else's Wi-Fi, in place of the internet port; the radio of that band does nothing else then
     d("uplink.on", Bool, "0"), d("uplink.band", One(&["5", "2"]), "5"), d("uplink.ssid", Name, ""), s("uplink.key", Str(8, 63)),
     d("wifi.radio", Bool, "1"), i("radio.state", Str(0, 64), ""),
-    d("wifi.country", One(&["US", "CA", "GB", "IE", "DE", "FR", "ES", "IT", "NL", "BE", "AT", "CH", "PL", "SE", "NO", "DK", "FI", "PT", "CZ", "AU", "NZ", "JP", "BR", "MX", "IN"]), "US"),
     d("wifi.ssid", Name, "A8"), d("wifi.ssid5", Opt(&Name), ""), s("wifi.key", Str(8, 63)), d("wifi.sec", One(&["wpa3", "mixed", "wpa2"]), "mixed"),
     d("wifi.on2", Bool, "1"), d("wifi.on5", Bool, "1"), d("wifi.hide", Bool, "0"),
     d("wifi.chan2", One(&["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"]), "0"),
@@ -45,7 +44,7 @@ pub static DEFS: &[Def] = &[
     d("fw.ping", Bool, "0"),
     d("wg.on", Bool, "0"), d("wg.port", Int(1024, 65535), "51820"), d("wg.ip", Cidr4(24, 28), "10.8.0.1/24"), d("wg.host", Host, ""), i("wg.key", Key32, ""),
     l("wg.peer", Rec(&[Bool, Name, Key32, Opt(&Key32), Int(2, 254)]), 16),
-    d("vpn.on", Bool, "0"), d("vpn.all", Bool, "1"), s("vpn.key", Key32), d("vpn.ip", Nets, ""), d("vpn.peer", Key32, ""), s("vpn.psk", Key32), d("vpn.host", HostPort, ""), d("vpn.nets", Nets, "0.0.0.0/0"),
+    d("vpn.on", Bool, "0"), d("vpn.all", Bool, "1"), s("vpn.key", Key32), d("vpn.ip", Nets, ""), d("vpn.peer", Key32, ""), s("vpn.psk", Key32), d("vpn.host", HostPort, ""), d("vpn.nets", Nets, "0.0.0.0/0"), d("vpn.dns", Nets, ""),
     d("sqm.on", Bool, "0"), d("sqm.down", Int(0, 1000000), "0"), d("sqm.up", Int(0, 1000000), "0"),
     d("ssh.on", Bool, "0"), l("ssh.key", SshKey, 4), i("ssh.host", B64(2048), ""),
     i("tls.key", B64(1024), ""), i("tls.cert", B64(2048), ""),
@@ -199,7 +198,6 @@ impl Conf {
             if self.get("uplink.ssid").is_empty() || self.get("uplink.key").is_empty() { return Err("internet over Wi-Fi needs the name and the password of that network".into()) }
             if self.get("wan.proto") == "pppoe" || self.num("wan.vlan") > 0 { return Err("PPPoE and VLAN numbers only work on the internet port, not over Wi-Fi".into()) }
         }
-        if self.get("wifi.country") == "JP" && self.num("wifi.chan5") >= 149 { return Err("that 5 GHz channel is not allowed in this country".into()) }
         if self.on("guest.on") && self.get("guest.key").is_empty() { return Err("the guest network needs a password".into()) }
         if self.on("vpn.on") && ["vpn.key", "vpn.ip", "vpn.peer", "vpn.host"].iter().any(|k| self.get(k).is_empty()) { return Err("the VPN connection is missing its keys, address or server".into()) }
         if self.on("ssh.on") && self.list("ssh.key").next().is_none() { return Err("SSH needs at least one key".into()) }

@@ -11,7 +11,7 @@ A small router firmware for one inexpensive router: Linux 6.12 with drivers for 
 - **It is not from TP-Link or MediaTek**, and neither has anything to do with it. "TP-Link" and "Archer" are used only to say which device this is about. Installing it may end your warranty.
 - **There is no support and no warranty of any kind.** The code is published as it is. See the licences for the full wording.
 - **Security has not been reviewed by anyone independent.** Do not rely on it to protect something important.
-- **Radio rules are yours to follow.** The firmware offers only the US channels 1-11, 36-48 and 149-165 and uses the power values that the factory measured for the unit. It is meant for use in the United States only.
+- **United States only.** The country is fixed in the code and is not a setting. The firmware offers only the US channels 1-11, 36-48 and 149-165 and uses the power values that the factory measured for the unit. Following the radio rules is your responsibility.
 
 ## What is here, and what is not
 
@@ -65,7 +65,9 @@ Speeds are single measurements in one home. Yours will differ.
 
 Most of the code and the documentation in this repository was written by an AI model (Claude, by Anthropic) at the direction of Pueblo Internet Publishing LLC. Mistakes are possible, also in the notes.
 
-The radio driver builds on Linux's own `mt7615` driver. What was missing was learned from published GPL code, from the Archer C80 port by Castish, and from observing how TP-Link's released firmware behaves. MediaTek's confidential Wi-Fi source code was not opened or used.
+The radio driver builds on Linux's own `mt7615` driver. What was missing was learned from published GPL code, from the Archer C80 port by Castish, and from reverse engineering TP-Link's released firmware for this router. That means: parts of its machine code were disassembled and read, and some parts were run in an emulator to see what they send to the radio.
+
+The purpose was to make Linux work with this hardware. What was taken from it are facts: register addresses, the order of steps, and the layout and values of the messages that the radio understands. Comments in the radio driver mark such facts as VENDOR. TP-Link's firmware itself is not in this repository, and neither is a disassembly of it. Some tests run it on your computer, from the copy that you download yourself. MediaTek's confidential Wi-Fi source code was not opened or used.
 
 ## Licence and credits
 

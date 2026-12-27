@@ -46,7 +46,8 @@ fn main() {
             (Some("blockget"), a) => dns::blockget(a),
             (Some("radio"), [c]) => radio::main(c),
             (Some("channel"), a @ [_, _, _, _]) => radio::channel(a),
-            (Some("resolve"), [h]) => conf::hostport(h).ok_or(std::io::ErrorKind::InvalidInput.into()).and_then(|t| std::net::ToSocketAddrs::to_socket_addrs(&t)).and_then(|mut i| web::hook("ev", &format!("resolved {}\n", i.next().map_or(String::new(), |a| a.to_string())))),
+            (Some("resolve"), [h, s]) => dns::resolve(h, s),
+            (Some("lookup"), [n, s]) => dns::lookup(n, s),
             (Some(c), a) if c.starts_with('-') || c.is_empty() || a.len() > 1 => { usage(); Ok(()) }
             (Some(c), a) => web::ask("/run/ctl/ctl", c, "", "console", a.first().map_or("{}", String::as_str), false).map(|(n, _, b, _)| { let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{n} {b}\n").as_bytes()); }),
             _ => { usage(); Ok(()) }

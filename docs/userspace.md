@@ -37,6 +37,22 @@ Around it: busybox, dnsmasq, hostapd, wpa_supplicant, dropbear, pppd, odhcp6c, m
 
 Internet page, "Source". One band joins the other network (5 GHz unless changed), the other band carries your own. The home range is 192.168.77.0/24, so that it does not clash with the usual 192.168.0.x and 192.168.1.x of the router in front.
 
+## Everything through a VPN
+
+VPN page, "All traffic, and stop it if the VPN is down". While it is on:
+
+- The home network, guests and devices connected to the router's own WireGuard server reach the internet only through the VPN. If it is down, they reach nothing. The firewall also cuts connections that were open before.
+- Name lookups go through the VPN too. If your internet provider is chosen for lookups, the name server from the VPN configuration is used instead, or Quad9 if it names none.
+- Port forwards from the internet do not work.
+
+Outside the VPN stay: the tunnel itself, the lookup of the VPN server's own name, setting the clock, and the router's DHCP or PPPoE exchange with your provider.
+
+The rules are set before any other program starts, and they stay in place while settings change. The lab checks this by watching the wire (`test/vpn.py`).
+
+## Password guessing
+
+After 5 wrong passwords an address has to wait, 30 seconds at first and up to 15 minutes. After 20 wrong ones from all addresses together, only one more attempt a minute is allowed. Whoever is logged in already is not affected.
+
 ## Lights
 
 | Light | Meaning |

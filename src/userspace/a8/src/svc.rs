@@ -80,6 +80,8 @@ pub fn stop_all(run: &mut Vec<Running>) { for r in run.iter_mut().rev() { r.stop
 
 // --- generators ------------------------------------------------------------------------------
 pub fn hexs(s: &str) -> String { s.bytes().fold(String::new(), |mut o, b| { for n in [b >> 4, b & 15] { o.push(char::from_digit(n as u32, 16).unwrap_or('0')) } o }) }
+/// The radio is only used under the US rules. This is not a setting on purpose.
+pub const COUNTRY: &str = "US";
 pub struct Wan<'a> { pub dns: &'a [IpAddr] }
 pub fn lan(c: &Conf) -> (Ipv4Addr, u8) { conf::cidr4(c.get("lan.ip")).unwrap_or((Ipv4Addr::new(192, 168, 77, 1), 24)) }
 fn at(net: (Ipv4Addr, u8), n: u32) -> Ipv4Addr { Ipv4Addr::from((u32::from(net.0) & conf::mask(net.1)) + n) }
@@ -105,18 +107,30 @@ pub fn dnsmasq(c: &Conf, w: &Wan, own_dns: bool) -> Spec {
     else { for d in w.dns { t += &format!("server={d}\n") } }
     spec("dnsmasq", 0, &["/sbin/dnsmasq", "-k", "-C", "/run/a8/dnsmasq.conf"], vec![f("/run/a8/dnsmasq.conf", t)])
 }
-/// Encrypted DNS or block lists need our own forwarder; plain ISP DNS does not.
-pub fn own_dns(c: &Conf) -> bool { c.on("setup.done") && (c.get("dns.mode") != "isp" || c.on("dns.block")) }
-pub fn dns(c: &Conf, w: &Wan) -> Spec {
+/// Everything goes through the VPN, or nowhere.
+pub fn only_vpn(c: &Conf) -> bool { c.on("setup.done") && c.on("vpn.on") && c.on("vpn.all") }
+/// Encrypted DNS or block lists need our own forwarder; plain ISP DNS does not. With everything in the VPN
+/// it is needed too: the kernel sends the lookups of its user into the tunnel.
+pub fn own_dns(c: &Conf) -> bool { c.on("setup.done") && (c.get("dns.mode") != "isp" || c.on("dns.block") || only_vpn(c)) }
+/// The servers to ask, one line each. `vpn`: they are asked through the VPN, where those of the internet provider do not answer.
+pub fn upstreams(c: &Conf, w: &Wan, vpn: bool) -> String {
     let mut t = String::new();
     let dot = |l: &[(&str, &str)]| l.iter().fold(String::new(), |s, (ip, n)| s + &format!("dot {ip} {n}\n"));
+    let theirs: Vec<IpAddr> = c.get("vpn.dns").split(',').filter_map(|n| conf::cidr(n.trim())).map(|n| n.0).collect();
     match c.get("dns.mode") {
-        "quad9" => t += &dot(&[("9.9.9.9", "dns.quad9.net"), ("149.112.112.112", "dns.quad9.net")]),
+        "isp" if vpn && !theirs.is_empty() => for d in theirs { t += &format!("plain {d}\n") },
+        m if m == "quad9" || (vpn && m == "isp") => t += &dot(&[("9.9.9.9", "dns.quad9.net"), ("149.112.112.112", "dns.quad9.net")]),
         "cloudflare" => t += &dot(&[("1.1.1.1", "cloudflare-dns.com"), ("1.0.0.1", "cloudflare-dns.com")]),
         "google" => t += &dot(&[("8.8.8.8", "dns.google"), ("8.8.4.4", "dns.google")]),
         "custom" => if let [ip, name, pin] = c.get("dns.custom").split('|').collect::<Vec<_>>()[..] { t += &if name.is_empty() && pin.is_empty() { format!("plain {ip}\n") } else { format!("dot {ip} {} {pin}\n", if name.is_empty() { ip } else { name }) } },
         _ => for d in w.dns { t += &format!("plain {d}\n") },
     }
+    t
+}
+pub fn dns(c: &Conf, w: &Wan) -> Spec {
+    let vpn = only_vpn(c);
+    let mut t = upstreams(c, w, vpn);
+    if vpn { t += "vpn 1\n" }
     if c.on("dns.block") { t += "block 1\n" }
     for k in ["deny", "allow"] { for (_, d) in c.list(if k == "deny" { "dns.deny" } else { "dns.allow" }) { t += &format!("{k} {d}\n") } }
     spec("dns", 200, &["/sbin/a8", "dns"], vec![FileSpec { live: true, mode: 0o644, ..f(crate::dns::CONF, t) }])
@@ -158,7 +172,7 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
     if !serves(c, five, pin) || r.measure(c, pin) { return None }
     let ch = r.channel(c.num(if five { "wifi.chan5" } else { "wifi.chan2" }))?;
     let d = &r.dev;
-    let mut t = format!("interface={d}\nbridge=br-lan\ndriver=nl80211\nctrl_interface=/run/hostapd\nlogger_syslog=0\nlogger_syslog_level=4\nlogger_stdout=0\ncountry_code={}\nieee80211d=1\nieee80211n=1\nwmm_enabled=1\nmax_num_sta=40\n", c.get("wifi.country"));
+    let mut t = format!("interface={d}\nbridge=br-lan\ndriver=nl80211\nctrl_interface=/run/hostapd\nlogger_syslog=0\nlogger_syslog_level=4\nlogger_stdout=0\ncountry_code={COUNTRY}\nieee80211d=1\nieee80211n=1\nwmm_enabled=1\nmax_num_sta=40\n");
     if five {
         let w = if ch >= 165 { 20 } else { c.num("wifi.width5") };
         let seg = if ch >= 149 { 155 } else { 42 };
@@ -187,7 +201,7 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
 /// program looks for the last quote on the line, so nothing in it can end the value early.
 pub fn uplink(c: &Conf, chans: &[u32], mac: &str) -> Spec {
     let mhz = chans.iter().map(|n| (if *n > 14 { 5000 } else { 2407 } + n * 5).to_string()).collect::<Vec<_>>().join(" ");
-    let t = format!("# {mac}\nctrl_interface=/run/uplink\ncountry={}\nsae_pwe=2\nnetwork={{\nssid={}\nscan_ssid=1\nproto=RSN\nkey_mgmt=WPA-PSK WPA-PSK-SHA256 SAE\npairwise=CCMP\ngroup=CCMP\nieee80211w=1\npsk=\"{}\"\nscan_freq={mhz}\nfreq_list={mhz}\n}}\n", c.get("wifi.country"), hexs(c.get("uplink.ssid")), c.get("uplink.key"));
+    let t = format!("# {mac}\nctrl_interface=/run/uplink\ncountry={COUNTRY}\nsae_pwe=2\nnetwork={{\nssid={}\nscan_ssid=1\nproto=RSN\nkey_mgmt=WPA-PSK WPA-PSK-SHA256 SAE\npairwise=CCMP\ngroup=CCMP\nieee80211w=1\npsk=\"{}\"\nscan_freq={mhz}\nfreq_list={mhz}\n}}\n", hexs(c.get("uplink.ssid")), c.get("uplink.key"));
     spec("uplink", -100, &["/sbin/wpa_supplicant", "-D", "nl80211", "-i", "uplink", "-c", "/run/a8/uplink.conf"], vec![f("/run/a8/uplink.conf", t)])
 }
 pub fn dropbear(c: &Conf) -> Option<Spec> {

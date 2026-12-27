@@ -69,6 +69,14 @@ check('security headers', "default-src 'none'" in w.hdr['Content-Security-Policy
 b0 = Web()
 print('login attempts', [b0('login', {'password': f'wrong password {i}'})[0] for i in range(7)])
 s_, b = b0('login', {'password': PW}); check('guessing is slowed down, even the right password must wait', s_ == 429, b)
+# the same attacker with ever new addresses
+def src(n): c.sh(f"ip addr add 192.168.77.{n}/24 dev $L 2>/dev/null; ip route flush 192.168.77.0/24; ip route add 192.168.77.0/24 dev $L src 192.168.77.{n}; ip route replace default via 192.168.77.1")
+home = L1['ip'].split('.')[-1]; got = []
+for n in range(21, 29):
+    src(n); got += [b0('login', {'password': f'wrong password {n} {i}'})[0] for i in range(4)]
+    if 429 in got: break
+src(30); s_, b = b0('login', {'password': PW}); check('new addresses do not help with guessing', got.count(401) >= 12 and s_ == 429, (got, b)); check('no new session from that', b0('config')[0] == 401)
+check('one minute later the right password works', until(lambda: b0('login', {'password': PW})[0] == 200, 75, 5)); src(home); check('old address again', w('config')[0] == 200)
 t = Web(tls=True); check('HTTPS works', t('hello')[0] == 200)
 # --- unknown certificate authority
 time.sleep(1); print('dot fail', dot.fail - f0, getattr(dot, 'err', ''), r.sh('a8 log')[-600:])
