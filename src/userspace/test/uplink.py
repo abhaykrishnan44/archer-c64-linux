@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The internet over somebody else's Wi-Fi: 5 GHz radio = client of that network, 2.4 GHz radio = own network. Simulated radios cannot
 cross machines, so the foreign access point runs inside the router machine on radio 4 and is bridged to the provider's wire.
-Run: test/run uplink [part]    part = main | guard | small"""
+Run: test/run uplink [part]    part = main | guard | small | mute"""
 import sys; sys.path.insert(0, '/w/src/userspace/test')
 from scene import *
 import lab
@@ -59,6 +59,15 @@ if PART == 'guard': # the note on the flash chip that keeps a crashing radio off
     check('"Try again" starts it', w('radio')[0] == 200 and until(lambda: len(S()['radios']) == 2 and any(x['on'] for x in S()['radios']), 30), S()['wifi']); time.sleep(64); check('after a minute without a crash the note changes', until(lambda: re.search(rb'radio.state=ok ', rd(F)[0x3e8000:0x3fe000]), 20))
     n = rd(F); r2.stop(); r2 = router(fresh=False, cmd='mac80211_hwsim.radios=3'); shell(r2); lease(c); until(lambda: w('hello')[0] == 200, 30); w('login', {'password': PW}); check('then it starts by itself again', until(lambda: any(x['on'] for x in S()['radios']), 30), S()['wifi']); time.sleep(65); check('and nothing more is written to the chip', rd(F)[0x3e8000:0x3fe000] == n[0x3e8000:0x3fe000])
     check('the radio can be switched off for good', w('set', {'wifi.radio': '0'})[0] == 200); time.sleep(2); check('and says so', S()['wifi'] == 'switched off' and not S()['radios'], S()['wifi']); r2.stop(); r2 = router(fresh=False, cmd='mac80211_hwsim.radios=3'); shell(r2); lease(c); until(lambda: w('hello')[0] == 200, 30); w('login', {'password': PW}); time.sleep(3); check('also after a restart', S()['wifi'] == 'switched off'); check('and on again', w('set', {'wifi.radio': '1'})[0] == 200 and until(lambda: any(x['on'] for x in S()['radios']), 30), S()['wifi']); done(); sys.exit()
+if PART == 'mute': # joined, but the other router answers nothing any more, as with a radio that is stuck (0.3-r9 and older)
+    lg = lambda s: r.sh('a8 log').count(s); far = lambda on: r.sh(f'/mnt/busybox ip link set air0 {"up" if on else "down"}'); R = 'restarting the Wi-Fi'
+    air(r); until(lambda: len(S()['radios']) == 2, 30); w('set', on); check('online over Wi-Fi', online() and page() and until(lambda: S()['online'], 60)); check('own network sends broadcasts to each station', 'multicast_to_unicast=1' in r.sh('cat /run/a8/ap-wlan0.conf'), r.sh('cat /run/a8/ap-wlan0.conf')[-200:].replace(KEY, '*'))
+    n = S()['svc']; far(0); t = time.time(); check('silence is noticed and the Wi-Fi restarted', until(lambda: lg(R) == 1, 120), r.sh('a8 log')[-400:]); print(f'{time.time() - t:.0f} s'); time.sleep(4); k = S()['svc']; print(n, k); check('both Wi-Fi programs, nothing else', {x for x in k if k[x] != n.get(x)} == {'wifi2', 'uplink'}, (n, k)); check('only once so far', lg(R) == 1)
+    far(1); check('back online', online() and until(page, 40)); check('and it says so', until(lambda: lg('answers again') == 1, 40)); check('own network is back', until(lambda: S()['radios'][0]['on'], 30))
+    far(0); t = time.time(); check('a second time: Wi-Fi first', until(lambda: lg(R) == 2, 120)); check('then once more', until(lambda: lg(R) == 3, 150)); 
+    try: r.wait('reboot: Restarting system', 260); ok = True
+    except TimeoutError: ok = False
+    check('then the router restarts', ok); print(f'{time.time() - t:.0f} s'); done(); sys.exit()
 check('wired internet first', page(30) and online()); lights(r, 'internet through the port', 'on on on on on off', 40); air(r); until(lambda: all(x['on'] for x in S()['radios']) and len(S()['radios']) == 2, 30)
 check('status says that the internet works', S()['online'])
 # --- join
@@ -93,7 +102,7 @@ t = time.time(); air(r, chan=44); check('after a channel change it follows', unt
 # --- the uplink stays joined, but the internet behind it is gone
 # (time servers blocked, name service still reachable: that is a working internet. Both silent: it is not.)
 G = lambda: re.search('==== internet check\n(.*)', w('diag')[1]['text'])[1]; until(lambda: 'answered true' in G(), 40); I.mute = True; until(lambda: 'unanswered 3' in G(), 110); time.sleep(3); print(G(), I.ntp); lights(r, 'only the time servers are silent: still green', 'on on on on on off', 20)
-v.sh('ip addr del 9.9.9.9/32 dev lo; ip addr del 149.112.112.112/32 dev lo'); t = time.time(); lights(r, 'joined but no internet: orange, not green', 'on on on on off on', 110); print(f'orange after {time.time() - t:.0f} s'); print(G(), I.ntp); check('status says so, too', not S()['online'] and W_()['cable'])
+v.sh('ip addr del 9.9.9.9/32 dev lo; ip addr del 149.112.112.112/32 dev lo'); t = time.time(); lights(r, 'joined but no internet: orange, not green', 'on on on on off on', 110); print(f'orange after {time.time() - t:.0f} s'); print(G(), I.ntp); check('status says so, too', not S()['online'] and W_()['cable']); check('a dead internet behind a router that answers restarts nothing', 'restarting the Wi-Fi' not in r.sh('a8 log'))
 v.sh('ip addr add 9.9.9.9/32 dev lo; ip addr add 149.112.112.112/32 dev lo'); I.mute = False; t = time.time(); lights(r, 'internet back: green', 'on on on on on off', 100); print(f'green after {time.time() - t:.0f} s')
 # --- address ranges
 for net, ok in (('192.168.1', 1), ('192.168.0', 1), ('192.168.77', 0)):

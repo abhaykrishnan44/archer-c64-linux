@@ -154,6 +154,7 @@ fn settings() {
         "ieee80211w",
         "sae_pwe",
         "sae_require_mfp",
+        "multicast_to_unicast",
         "wpa_passphrase",
         "sae_password",
         "bss",

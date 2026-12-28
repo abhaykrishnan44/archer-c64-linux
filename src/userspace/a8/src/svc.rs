@@ -195,6 +195,16 @@ pub fn check(run: &mut [Running], log: &impl Fn() -> Option<Stdio>) {
         }
     }
 }
+/// Stop these programs, all of them, and only then start them again.
+pub fn again(run: &mut [Running], names: &[&str], log: &impl Fn() -> Option<Stdio>) {
+    let mut on = |go: &mut dyn FnMut(&mut Running)| {
+        run.iter_mut()
+            .filter(|r| names.contains(&r.spec.name.as_ref()))
+            .for_each(go)
+    };
+    on(&mut |r| r.stop());
+    on(&mut |r| r.start(log))
+}
 pub fn stop_all(run: &mut Vec<Running>) {
     for r in run.iter_mut().rev() {
         r.stop()
@@ -557,7 +567,7 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
             format!("sae_password={key}\n")
         };
         format!(
-            "ssid2={}\nutf8_ssid=1\nignore_broadcast_ssid={}\nauth_algs=1\nwpa=2\nwpa_key_mgmt={mgmt}\nrsn_pairwise=CCMP\nieee80211w={pmf}\nsae_pwe=2\nsae_require_mfp=1\n{k}",
+            "ssid2={}\nutf8_ssid=1\nignore_broadcast_ssid={}\nauth_algs=1\nwpa=2\nwpa_key_mgmt={mgmt}\nrsn_pairwise=CCMP\nieee80211w={pmf}\nsae_pwe=2\nsae_require_mfp=1\nmulticast_to_unicast=1\n{k}",
             hexs(ssid),
             hide as u8
         )

@@ -1,0 +1,64 @@
+From cb4367f7e01b36c33e88618bef9baf34f5bbd5fd Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Mon, 28 Dec 2026 00:28:13 +0000
+Subject: [PATCH 62] mt76: drop an incomplete burst together with its
+ station
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/wireless/mediatek/mt76/mac80211.c | 32 +++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/drivers/net/wireless/mediatek/mt76/mac80211.c b/drivers/net/wireless/mediatek/mt76/mac80211.c
+index e1856664c..45756643f 100644
+--- a/drivers/net/wireless/mediatek/mt76/mac80211.c
++++ b/drivers/net/wireless/mediatek/mt76/mac80211.c
+@@ -1571,6 +1571,36 @@ void mt76_wcid_init(struct mt76_wcid *wcid)
+ }
+ EXPORT_SYMBOL_GPL(mt76_wcid_init);
+ 
++/* A burst of subframes whose last one never arrived stays here until the next
++ * frame, with a pointer to its station. Drop it together with the station:
++ * otherwise the first frame after a restart of the network hands mac80211 a
++ * station that is gone (seen as an oops in ieee80211_rx_data_set_sta).
++ * Frames are received with softirqs off, so that is enough on one CPU.
++ */
++static void mt76_rx_drop_amsdu(struct mt76_dev *dev, struct mt76_wcid *wcid)
++{
++	int i, q;
++
++	local_bh_disable();
++	for (i = 0; i < ARRAY_SIZE(dev->phys); i++) {
++		struct mt76_phy *phy = dev->phys[i];
++
++		for (q = 0; phy && q < ARRAY_SIZE(phy->rx_amsdu); q++) {
++			struct sk_buff *skb = phy->rx_amsdu[q].head;
++
++			if (!skb || ((struct mt76_rx_status *)skb->cb)->wcid != wcid)
++				continue;
++
++			phy->rx_amsdu[q].head = NULL;
++			phy->rx_amsdu[q].tail = NULL;
++			dev_kfree_skb(skb);
++			if (IS_ENABLED(CONFIG_A8_BRINGUP))
++				dev_info(dev->dev, "entry %d: incomplete burst dropped\n", wcid->idx);
++		}
++	}
++	local_bh_enable();
++}
++
+ void mt76_wcid_cleanup(struct mt76_dev *dev, struct mt76_wcid *wcid)
+ {
+ 	struct mt76_phy *phy = mt76_dev_phy(dev, wcid->phy_idx);
+@@ -1578,6 +1608,8 @@ void mt76_wcid_cleanup(struct mt76_dev *dev, struct mt76_wcid *wcid)
+ 	struct sk_buff_head list;
+ 	struct sk_buff *skb;
+ 
++	mt76_rx_drop_amsdu(dev, wcid);
++
+ 	mt76_tx_status_lock(dev, &list);
+ 	mt76_tx_status_skb_get(dev, wcid, -1, &list);
+ 	mt76_tx_status_unlock(dev, &list);
+-- 
+2.43.0
+

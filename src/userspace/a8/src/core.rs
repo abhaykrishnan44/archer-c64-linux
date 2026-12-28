@@ -122,6 +122,42 @@ struct Join {
     why: &'static str,
     phy: Option<u32>,
 }
+/// Joined to the Wi-Fi that brings the internet, but nothing answers there: since when, and what was tried.
+#[derive(Default)]
+struct Deaf {
+    since: Option<Instant>,
+    tried: u32,
+    /** the internet has worked since the start */
+    worked: bool,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Cure {
+    Wifi,
+    Router,
+}
+/// What to do after so many seconds of silence. The whole router restarts only where the connection has worked since the
+/// last start, so a dead router next door costs one restart and not one after the other.
+fn cure(secs: u64, tried: u32, worked: bool) -> Option<Cure> {
+    let due = match tried {
+        0 => 30,
+        1 => 120,
+        2 => 300,
+        n => 1800 * (n as u64 - 2),
+    };
+    (secs >= due).then_some(if tried == 2 && worked {
+        Cure::Router
+    } else {
+        Cure::Wifi
+    })
+}
+/// The kernel's list of neighbours: did this router fail to answer when it was last asked for its hardware address?
+fn silent(arp: &str, gw: Ipv4Addr, dev: &str) -> bool {
+    let gw = gw.to_string();
+    arp.lines().any(|l| {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        w.len() == 6 && w[0] == gw && w[5] == dev && w[2] == "0x0"
+    })
+}
 #[derive(Clone, Copy, PartialEq)]
 enum Later {
     Reboot,
@@ -175,6 +211,7 @@ struct Core {
     test: Option<u64>,
     contact: bool,
     join: Join,
+    deaf: Deaf,
     prove: Option<Instant>,
     noradio: bool,
     lamps: [u8; 6],
@@ -750,6 +787,61 @@ impl Core {
         }
         self.join.on = on;
         on
+    }
+    /// Joined, but the next router no longer answers, not even with its hardware address: then the radio is stuck, here or
+    /// there. A dead internet behind a router that answers is not a reason. Nobody may be near to switch it off and on.
+    fn listen(&mut self) {
+        if !self.up() || self.v4.clash || self.later.is_some() {
+            self.deaf = Deaf::default();
+            return;
+        }
+        // A restart of the Wi-Fi drops the connection: that must not count as an answer. A new one gets time to settle.
+        if !self.join.on || self.since.elapsed() < Duration::from_secs(20) {
+            return;
+        }
+        let quiet = match (self.v4.ip.is_some(), self.v4.gw) {
+            (true, Some(gw)) => silent(
+                &fs::read_to_string("/proc/net/arp").unwrap_or_default(),
+                gw,
+                self.l2(),
+            ),
+            (true, None) => false,
+            (false, _) => self.deaf.worked && self.v6.gws.is_empty(),
+        };
+        if !quiet {
+            if self.deaf.tried > 0 {
+                self.logs("Wi-Fi internet: the other router answers again")
+            }
+            self.deaf = Deaf {
+                worked: self.deaf.worked || self.online(),
+                ..Default::default()
+            };
+            return;
+        }
+        let secs = self
+            .deaf
+            .since
+            .get_or_insert_with(Instant::now)
+            .elapsed()
+            .as_secs();
+        let Some(what) = cure(secs, self.deaf.tried, self.deaf.worked) else {
+            return;
+        };
+        self.deaf.tried += 1;
+        if what == Cure::Router {
+            self.logs("Wi-Fi internet: still no answer from the other router; restarting this router");
+            self.later = Some((Later::Reboot, Instant::now()));
+            return;
+        }
+        self.logs(&format!(
+            "Wi-Fi internet: connected, but the other router has not answered for {secs} s; restarting the Wi-Fi"
+        ));
+        let pipe = &self.pipe;
+        svc::again(&mut self.run, &["wifi2", "wifi5", "uplink"], &|| {
+            pipe.as_ref()
+                .and_then(|p| p.try_clone().ok())
+                .map(Stdio::from)
+        });
     }
     /// Why there is no connection, in words for the page.
     fn up_why(&self) -> &str {
@@ -2757,6 +2849,7 @@ impl Core {
                 sys::sig(p as i32, 10);
             }
         }
+        self.listen();
         // DHCPv6 needs a settled link-local address, which takes a moment after the cable is in
         let go6 = car && self.since.elapsed() > Duration::from_secs(3);
         if go6 != self.go6 {
@@ -3207,6 +3300,7 @@ pub fn main() -> Result<()> {
         test: test_limit(&fs::read_to_string("/proc/cmdline").unwrap_or_default()),
         contact: false,
         join: Join::default(),
+        deaf: Deaf::default(),
         prove: None,
         lamps: [9; 6],
         air: [false; 2],
@@ -3376,6 +3470,37 @@ mod tests {
     fn test_mode() {
         assert_eq!(test_limit("console=ttyS0 a8.test=600 ro"), Some(600));
         assert_eq!(test_limit("ro xa8.test=5 a8.test=x"), None)
+    }
+    #[test]
+    fn stuck_wifi() {
+        let arp = "IP address       HW type     Flags       HW address            Mask     Device\n\
+            192.168.1.1      0x1         0x0         00:00:00:00:00:00     *        uplink\n\
+            192.168.1.2      0x1         0x2         02:00:00:00:00:02     *        uplink\n";
+        let gw = Ipv4Addr::new(192, 168, 1, 1);
+        assert!(silent(arp, gw, "uplink"));
+        assert!(!silent(arp, gw, "eth0"));
+        assert!(!silent(arp, Ipv4Addr::new(192, 168, 1, 2), "uplink"));
+        assert!(!silent(arp, Ipv4Addr::new(192, 168, 1, 3), "uplink"));
+        assert!(!silent("", gw, "uplink"));
+        let day = |worked| {
+            let (mut n, mut o) = (0, vec![]);
+            for s in 0..7200 {
+                if let Some(c) = cure(s, n, worked) {
+                    n += 1;
+                    o.push((s, c));
+                    if c == Cure::Router {
+                        break;
+                    }
+                }
+            }
+            o
+        };
+        assert_eq!(day(true), [(30, Cure::Wifi), (120, Cure::Wifi), (300, Cure::Router)]);
+        assert_eq!(
+            day(false).iter().map(|x| x.0).collect::<Vec<_>>(),
+            [30, 120, 300, 1800, 3600, 5400]
+        );
+        assert!(day(false).iter().all(|x| x.1 == Cure::Wifi))
     }
     #[test]
     fn time() {

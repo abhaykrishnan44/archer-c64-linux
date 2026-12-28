@@ -1,0 +1,67 @@
+From f5fdc32924e23c848811734324cef992788a0891 Mon Sep 17 00:00:00 2001
+From: Pueblo Internet Publishing LLC <pueblointernetpublishingllc@gmail.com>
+Date: Mon, 28 Dec 2026 00:28:13 +0000
+Subject: [PATCH 61] mt7615: MT7626: open the entries that send to everybody
+ again
+
+The firmware pauses them when a station sleeps and never opens them. Their
+frames pile up until all packet numbers are in use and both bands stop.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../net/wireless/mediatek/mt76/mt7615/mac.c   | 32 +++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/mac.c b/drivers/net/wireless/mediatek/mt76/mt7615/mac.c
+index dd1712a37..f9fea750d 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7615/mac.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7615/mac.c
+@@ -2119,6 +2119,35 @@ void mt7615_pm_power_save_work(struct work_struct *work)
+ 	queue_delayed_work(dev->mt76.wq, &dev->pm.ps_work, delta);
+ }
+ 
++/* As soon as one station sleeps, the MT7626 firmware pauses the entries that
++ * send to everybody, and it does not open them after the beacon: the frames
++ * stay in the chip until all 512 packet numbers are used up and nothing is
++ * sent any more, on both bands. PROVEN on an Archer A8 v1.6. Open them again.
++ * hostapd sends IP broadcasts to each station instead (multicast_to_unicast),
++ * so sleeping stations lose nothing.
++ */
++static void mt7626_open_group_entries(struct mt7615_dev *dev)
++{
++	u32 mask[DIV_ROUND_UP(MT7615_WTBL_SIZE, 32)] = {};
++	int i;
++
++	for (i = 0; i < MT7615_MAX_INTERFACES; i++) {
++		int idx = MT7615_WTBL_RESERVED - i;
++
++		if (dev->mt76.vif_mask & BIT_ULL(i))
++			mask[idx >> 5] |= BIT(idx & 31);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(mask); i++) {
++		if (!mask[i])
++			continue;
++		if (mt76_rr(dev, MT7626_PLE_STA_PAUSE(i)) & mask[i])
++			mt76_clear(dev, MT7626_PLE_STA_PAUSE(i), mask[i]);
++		if (mt76_rr(dev, MT7626_PLE_DIS_STA_MAP(i)) & mask[i])
++			mt76_clear(dev, MT7626_PLE_DIS_STA_MAP(i), mask[i]);
++	}
++}
++
+ void mt7615_mac_work(struct work_struct *work)
+ {
+ 	struct mt7615_phy *phy;
+@@ -2131,6 +2160,9 @@ void mt7615_mac_work(struct work_struct *work)
+ 
+ 	mt7615_mutex_acquire(phy->dev);
+ 
++	if (is_mt7626(&phy->dev->mt76))
++		mt7626_open_group_entries(phy->dev);
++
+ 	mt7615_update_survey(phy->dev);
+ 	if (++mphy->mac_work_count == 5) {
+ 		mphy->mac_work_count = 0;
+-- 
+2.43.0
+

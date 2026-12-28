@@ -1,6 +1,6 @@
 # The kernel
 
-Linux 6.12.113 with 60 patches in `src/kernel/patches/`, applied in order.
+Linux 6.12.113 with 62 patches in `src/kernel/patches/`, applied in order.
 
 | Patches | What | From |
 |---|---|---|
@@ -12,6 +12,7 @@ Linux 6.12.113 with 60 patches in `src/kernel/patches/`, applied in order.
 | 0037-0050 | port separation, crash log, fixes from running on the real router | this project |
 | 0051-0058 | speed | this project |
 | 0059-0060 | a stopped Ethernet transmitter; restart after a crash | this project |
+| 0061-0062 | Wi-Fi that stops when a device sleeps; a half-received burst after a network restart | this project |
 
 The MT7626 is a close relative of the MT7629, which Linux knows. Most drivers needed little more than a new name. The hard parts were starting the Ethernet side from cold, and the radio.
 

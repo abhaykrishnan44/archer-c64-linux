@@ -44,6 +44,8 @@ Around it: busybox, dnsmasq, hostapd, wpa_supplicant, dropbear, pppd, odhcp6c, m
 
 Internet page, "Source". One band joins the other network (5 GHz unless changed), the other band carries your own. The home range is 192.168.77.0/24, so that it does not clash with the usual 192.168.0.x and 192.168.1.x of the router in front.
 
+If the connection stands but the other router no longer answers at all, not even with its hardware address, the Wi-Fi programs are restarted after 30 seconds and again after 2 minutes. After 5 minutes the whole router restarts, once, and only if the internet has worked since the last start. After that the Wi-Fi is restarted every half hour. An internet failure behind a router that still answers restarts nothing. The lab checks this (`test/uplink.py mute`). There is no such watch when the internet comes in over the cable.
+
 ## Everything through a VPN
 
 VPN page, "All traffic, and stop it if the VPN is down". While it is on:
