@@ -130,7 +130,7 @@ let last, timer, hist = [], devs = [];
 const pageOk = k => {
   const f = feat();
   if (k == 'vpn') return f.wg;
-  if (k == 'usteer') return f.roam;
+  if (k == 'usteer' || k == 'roam') return f.roam;
   if (k == 'ssh') return f.ssh || f.wg;
   return !!pages[k];
 };
@@ -270,14 +270,14 @@ const pages = {
 
   usteer: ['usteer Roaming', async () => {
     const box = h('div', {});
-    put(h('div', { class: 'page-h' }, h('h1', {}, 'usteer Roaming Status'), h('a', { href: '#wifi', class: 'small-link' }, 'Configure →')), box);
+    put(h('div', { class: 'page-h' }, h('h1', {}, 'usteer Roaming Status'), h('a', { href: '#roam', class: 'small-link' }, 'Configure →')), box);
     const draw = async () => {
       st = await api('status');
       const peers = st.usteer || [];
       const localNodes = (st.radios || []).filter(r => r.on);
       const hosts = [...new Set(peers.map(p => (p.name || p.bssid).split('.')[0]))];
       box.replaceChildren(
-        cfg['wifi.usteer'] != '1' && h('p', { class: 'msg' }, 'usteer sync is disabled. Enable it under Network → Wireless & Roaming (requires Dumb AP mode).'),
+        cfg['wifi.usteer'] != '1' && h('p', { class: 'msg' }, 'usteer sync is disabled. Enable it under Network → Roaming & usteer (requires Dumb AP mode).'),
         st.mode != 'ap' && cfg['wifi.usteer'] == '1' && h('p', { class: 'msg' }, 'usteer UDP sync only runs in Dumb AP mode on the shared LAN.'),
         card('Remote hosts', hosts.length ? h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
           h('thead', {}, h('tr', {}, h('th', {}, 'Host / AP'), h('th', {}, 'Radios'), h('th', {}, 'Clients'))),
@@ -453,18 +453,12 @@ const pages = {
   }],
 
   // === NETWORK ===
-  net: ['Profiles & WAN', async () => {
+  prof: ['Profiles', async () => {
     const profs = await api('profiles').catch(() => []);
-    const f = feat();
     const md = field('sys.mode', 'Active operating mode', [['router', 'Router / Wi-Fi Repeater (NAT)'], ['ap', 'Dumb AP (Ethernet bridge on main LAN)']], { help: 'Dumb AP bridges WAN + LAN onto 192.168.1.0/24 for seamless 802.11r/k/v + usteer roaming.' });
     const apProto = field('ap.proto', 'Management IP assignment', [['dhcp', 'DHCP client (recommended)'], ['static', 'Static IPv4']]);
     const apStatic = h('div', {}, field('lan.ip', 'IPv4 address (CIDR)', 'text', { hint: '192.168.1.2/24' }), field('ap.gw', 'Gateway', 'text', { hint: '192.168.1.1' }), field('ap.dns', 'DNS server', 'text', { hint: '192.168.1.1' }));
     const apBox = h('div', {}, pick(apProto, { static: apStatic }));
-    const protos = [['dhcp', 'DHCP client'], f.pppoe && ['pppoe', 'PPPoE'], ['static', 'Static IPv4']].filter(Boolean);
-    const p = field('wan.proto', 'Protocol', protos);
-    const { wifi, pppoe, ...g } = parts();
-    if (f.pppoe) g.pppoe = pppoe;
-    const w = field('uplink.on', 'WAN uplink source', [['0', 'Ethernet (WAN port)'], ['1', 'Wi-Fi repeater (STA uplink)']]);
     const slotCards = [0, 1].map(slot => {
       const pr = profs.find(x => x.slot == slot);
       return h('div', { class: 'pcard' },
@@ -475,25 +469,41 @@ const pages = {
           pr && h('button', { class: 'sm', onclick: async () => { if (ask('Apply saved profile "' + pr.name + '"?')) { await api('profapply', { slot: '' + slot }); await load(); note('Profile applied.'); show(); } } }, 'Apply'),
           pr && h('button', { class: 'danger sm', onclick: async () => { if (ask('Delete profile "' + pr.name + '"?')) { await api('profdel', { slot: '' + slot }); show(); } } }, 'Delete')));
     });
-    put(h('h1', {}, 'Profiles & WAN'),
+    put(h('h1', {}, 'Mode & Saved Profiles'),
+      settings('Operating Mode', pick(md, { ap: apBox }), 'Mode updated.'),
       card('Saved Profiles (up to 2)', h('div', { class: 'pgrid' }, slotCards),
         inner([h('div', { class: 'form-g' },
           field('slot', 'Save current config to', [['0', 'Slot 1'], ['1', 'Slot 2']], { value: '0' }),
           field('name', 'Profile name', 'text', { value: '', max: 32, hint: 'e.g. Home Dumb AP' }))],
-        async v => { await api('profsave', v); note('Saved current settings to Slot ' + (+v.slot + 1) + '.'); show(); })),
-      settings('Operating Mode', pick(md, { ap: apBox }), 'Mode updated.'),
-      cfg['sys.mode'] != 'ap' && settings('WAN Uplink', pick(w, { 1: wifi }), 'Uplink updated.'),
-      cfg['sys.mode'] != 'ap' && settings('WAN Protocol', [pick(p, g), f.ipv6 && field('wan.ip6', 'Enable IPv6 (DHCPv6-PD)', 'check'),
-        h('details', {}, h('summary', {}, 'Advanced WAN'), field('wan.vlan', '802.1Q VLAN ID (0 = none)', 'num'), field('wan.mtu', 'MTU', 'num'), field('wan.mac', 'MAC override', 'text', { help: 'Leave blank for factory MAC.' }))]),
-      cfg['sys.mode'] != 'ap' && form('LAN Interface & DHCP', [field('lan.ip', 'Router IPv4 (CIDR)', 'text', { help: 'Reopen UI at the new address after changing.' }), field('dhcp.on', 'Enable DHCP server', 'check'), field('dhcp.first', 'DHCP start offset', 'num'), field('dhcp.count', 'DHCP pool size', 'num')],
-        async v => { const c = changed(v), m = c['lan.ip']; await save(c); if (m) moved(m); }),
-      cfg['sys.mode'] != 'ap' && f.sqm && settings('SQM (CAKE Traffic Shaping)', [h('p', { class: 'help' }, 'Reduces bufferbloat. Set to ~90% of measured speed. Disables software flow offload while enabled.'), field('sqm.on', 'Enable SQM', 'check'), field('sqm.down', 'Download (kbit/s)', 'num'), field('sqm.up', 'Upload (kbit/s)', 'num')]));
+        async v => { await api('profsave', v); note('Saved current settings to Slot ' + (+v.slot + 1) + '.'); show(); })));
   }],
 
-  wifi: ['Wireless & Roaming', async () => {
+  net: ['Interfaces', () => {
+    const f = feat();
+    const protos = [['dhcp', 'DHCP client'], f.pppoe && ['pppoe', 'PPPoE'], ['static', 'Static IPv4']].filter(Boolean);
+    const p = field('wan.proto', 'Protocol', protos);
+    const { wifi, pppoe, ...g } = parts();
+    if (f.pppoe) g.pppoe = pppoe;
+    const w = field('uplink.on', 'WAN uplink source', [['0', 'Ethernet (WAN port)'], ['1', 'Wi-Fi repeater (STA uplink)']]);
+    if (cfg['sys.mode'] == 'ap') {
+      return put(h('h1', {}, 'Interfaces (WAN & LAN)'),
+        card('Dumb AP Bridge Active',
+          h('p', {}, 'WAN and LAN ports are bridged into br-lan. DHCP server, NAT, WAN routing, and SQM are disabled in Dumb AP mode.'),
+          h('div', { class: 'row' }, h('a', { href: '#prof', class: 'btn' }, 'Change mode or IP under Profiles →'))));
+    }
+    put(h('h1', {}, 'Interfaces (WAN & LAN)'),
+      settings('WAN Uplink', pick(w, { 1: wifi }), 'Uplink updated.'),
+      settings('WAN Protocol', [pick(p, g), f.ipv6 && field('wan.ip6', 'Enable IPv6 (DHCPv6-PD)', 'check'),
+        h('details', {}, h('summary', {}, 'Advanced WAN'), field('wan.vlan', '802.1Q VLAN ID (0 = none)', 'num'), field('wan.mtu', 'MTU', 'num'), field('wan.mac', 'MAC override', 'text', { help: 'Leave blank for factory MAC.' }))]),
+      form('LAN Interface & DHCP', [field('lan.ip', 'Router IPv4 (CIDR)', 'text', { help: 'Reopen UI at the new address after changing.' }), field('dhcp.on', 'Enable DHCP server', 'check'), field('dhcp.first', 'DHCP start offset', 'num'), field('dhcp.count', 'DHCP pool size', 'num')],
+        async v => { const c = changed(v), m = c['lan.ip']; await save(c); if (m) moved(m); }),
+      f.sqm && settings('SQM (CAKE Traffic Shaping)', [h('p', { class: 'help' }, 'Reduces bufferbloat. Set to ~90% of measured speed. Disables software flow offload while enabled.'), field('sqm.on', 'Enable SQM', 'check'), field('sqm.down', 'Download (kbit/s)', 'num'), field('sqm.up', 'Upload (kbit/s)', 'num')]));
+  }],
+
+  wifi: ['Wireless', async () => {
     st = await api('status');
     const sec = [['mixed', 'WPA2/WPA3 Mixed (recommended)'], ['wpa3', 'WPA3-SAE only'], ['wpa2', 'WPA2-PSK (CCMP AES)']];
-    put(h('h1', {}, 'Wireless & Roaming'), wifiState(),
+    put(h('h1', {}, 'Wireless'), wifiState(),
       settings('Primary Wireless Network', [
         h('div', { class: 'form-g' },
           field('wifi.ssid', 'SSID', 'text', { max: 32 }),
@@ -513,31 +523,36 @@ const pages = {
             field('wifi.hide', 'Hide SSID', 'check'),
             field('wifi.radio', 'Enable wireless driver', 'check')))
       ], 'Wi-Fi restarted.'),
-      feat().roam && settings('Roaming (802.11r / 802.11k / 802.11v & usteer)', [
+      settings('Guest Network', [h('p', { class: 'help' }, 'Isolated VLAN/bridge with internet access only (no LAN or admin access).'), field('guest.on', 'Enable guest Wi-Fi', 'check'), field('guest.ssid', 'Guest SSID', 'text', { max: 32 }), field('guest.key', 'Guest passphrase', 'pass', { max: 63 })]));
+  }],
+
+  roam: ['Roaming & usteer', () => {
+    put(h('div', { class: 'page-h' }, h('h1', {}, 'Roaming & usteer'), h('a', { href: '#usteer', class: 'small-link' }, 'View Status →')),
+      settings('802.11r / 802.11k / 802.11v Fast Roaming', [
         h('p', { class: 'help' }, 'Fast transition across APs sharing the same SSID, passphrase, and mobility domain (best in Dumb AP mode).'),
         h('div', { class: 'form-g' },
           field('wifi.roam', 'Enable 802.11r / k / v', 'check'),
           field('wifi.ft_ds', 'FT over DS (off = over-the-air)', 'check'),
           field('wifi.md', 'Mobility domain (4 hex chars)', 'text', { max: 4, hint: 'abcd' }),
-          field('wifi.usteer', 'Sync with OpenWrt usteer (UDP 16720)', 'check', { help: 'View peers under Status → usteer Roaming.' })),
-        h('details', {}, h('summary', {}, 'Advanced usteer settings'),
-          h('p', { class: 'help' }, 'Update interval, timeout, and SSID filter are live in the native UDP peer client. Steering threshold values are stored and mirrored for compatibility (active BSS_TM steering kicks require hostapd ctrl_interface integration).'),
-          h('div', { class: 'form-g' },
-            field('wifi.usteer_int', 'Remote update interval (ms)', 'num', { help: 'Default: 2000 (OpenWrt default: 1000).' }),
-            field('wifi.usteer_timeout', 'Remote node timeout (s)', 'num', { help: 'Default: 10.' }),
-            field('wifi.usteer_ssid', 'SSID filter', 'text', { max: 32, help: 'Limit peer tracking to one SSID (blank = all).' }),
-            field('wifi.usteer_max_nr', 'Max neighbor reports', 'num'),
-            field('wifi.usteer_load', 'Load balancing threshold', 'num'),
-            field('wifi.usteer_band_int', 'Band steering interval (ms)', 'num'),
-            field('wifi.usteer_band_snr', 'Band steering min SNR (dBm)', 'text', { hint: '-60' }),
-            field('wifi.usteer_min_conn', 'Min connect SNR (dBm)', 'text', { hint: '0' }),
-            field('wifi.usteer_min_snr', 'Min SNR (dBm)', 'text', { hint: '0' }),
-            field('wifi.usteer_roam_trig', 'Roam trigger SNR (dBm)', 'text', { hint: '0' }),
-            field('wifi.usteer_scan', 'Roam scan SNR (dBm)', 'text', { hint: '-60' }),
-            field('wifi.usteer_diff', 'Signal diff threshold (dB)', 'num', { hint: '6' }),
-            field('wifi.usteer_probe', 'Probe steering', 'check')))
-      ], 'Roaming settings saved.'),
-      settings('Guest Network', [h('p', { class: 'help' }, 'Isolated VLAN/bridge with internet access only (no LAN or admin access).'), field('guest.on', 'Enable guest Wi-Fi', 'check'), field('guest.ssid', 'Guest SSID', 'text', { max: 32 }), field('guest.key', 'Guest passphrase', 'pass', { max: 63 })]));
+          field('wifi.usteer', 'Sync with OpenWrt usteer (UDP 16720)', 'check', { help: 'View peers under Status → usteer Roaming.' }))
+      ], 'Roaming settings saved. Wi-Fi restarted.'),
+      settings('Advanced usteer Settings', [
+        h('p', { class: 'help' }, 'Update interval, timeout, and SSID filter are live in the native UDP peer client. Steering thresholds are stored for compatibility (active BSS_TM kicks require hostapd ctrl_interface integration).'),
+        h('div', { class: 'form-g' },
+          field('wifi.usteer_int', 'Remote update interval (ms)', 'num', { help: 'Default: 2000 (OpenWrt default: 1000).' }),
+          field('wifi.usteer_timeout', 'Remote node timeout (s)', 'num', { help: 'Default: 10.' }),
+          field('wifi.usteer_ssid', 'SSID filter', 'text', { max: 32, help: 'Limit peer tracking to one SSID (blank = all).' }),
+          field('wifi.usteer_max_nr', 'Max neighbor reports', 'num'),
+          field('wifi.usteer_load', 'Load balancing threshold', 'num'),
+          field('wifi.usteer_band_int', 'Band steering interval (ms)', 'num'),
+          field('wifi.usteer_band_snr', 'Band steering min SNR (dBm)', 'text', { hint: '-60' }),
+          field('wifi.usteer_min_conn', 'Min connect SNR (dBm)', 'text', { hint: '0' }),
+          field('wifi.usteer_min_snr', 'Min SNR (dBm)', 'text', { hint: '0' }),
+          field('wifi.usteer_roam_trig', 'Roam trigger SNR (dBm)', 'text', { hint: '0' }),
+          field('wifi.usteer_scan', 'Roam scan SNR (dBm)', 'text', { hint: '-60' }),
+          field('wifi.usteer_diff', 'Signal diff threshold (dB)', 'num', { hint: '6' }),
+          field('wifi.usteer_probe', 'Probe steering', 'check'))
+      ], 'usteer settings saved.'));
   }],
 
   fw: ['Firewall', async () => {
@@ -586,7 +601,7 @@ const MENUS = [
   ['Status', ['home', 'dev', 'usteer', 'log', 'diag']],
   ['System', ['sys', 'fwup', 'ssh', 'pwr']],
   ['Services', ['dns', 'ddns', 'vpn']],
-  ['Network', ['net', 'wifi', 'fw']],
+  ['Network', ['prof', 'net', 'wifi', 'roam', 'fw']],
 ];
 const closeMenus = () => document.querySelectorAll('.menu.open').forEach(m => m.classList.remove('open'));
 function renderNav(active) {
