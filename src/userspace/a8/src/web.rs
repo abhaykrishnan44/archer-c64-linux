@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Admin web server. Unprivileged, locked into an empty directory, holds no secrets except its TLS key.
-//! It only speaks HTTP; every decision (login, sessions, settings) is made by the core process.
+//! Admin web server (HTTP only). Unprivileged, locked into an empty directory, holds no secrets.
+//! Every decision (login, sessions, settings) is made by the core process.
 use crate::sys::{self, IN, OUT, PollFd};
-use crate::tls::{Ctx, Tls};
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Result, Write};
@@ -58,7 +57,7 @@ pub fn ask(
     want_fd: bool,
 ) -> Result<(u16, String, String, Option<File>)> {
     let mut s = UnixStream::connect(path)?;
-    s.set_read_timeout(Some(Duration::from_secs(30)))?;
+    s.set_read_timeout(Some(Duration::from_secs(if want_fd { 30 } else { 10 })))?;
     let m = format!("{cmd}\n{token}\n{ip}\n{body}");
     s.write_all(&(m.len() as u32).to_le_bytes())?;
     s.write_all(m.as_bytes())?;
@@ -114,26 +113,19 @@ pub fn update(size: &str, unsigned: bool) -> Result<()> {
 
 enum Stream {
     Plain(TcpStream),
-    Tls(Tls),
 }
 impl Stream {
     fn sock(&self) -> &TcpStream {
-        match self {
-            Stream::Plain(s) => s,
-            Stream::Tls(t) => &t.sock,
-        }
+        let Stream::Plain(s) = self;
+        s
     }
     fn read(&mut self, b: &mut [u8]) -> Result<usize> {
-        match self {
-            Stream::Plain(s) => s.read(b),
-            Stream::Tls(t) => t.read(b),
-        }
+        let Stream::Plain(s) = self;
+        s.read(b)
     }
     fn write(&mut self, b: &[u8]) -> Result<usize> {
-        match self {
-            Stream::Plain(s) => s.write(b),
-            Stream::Tls(t) => t.write(b),
-        }
+        let Stream::Plain(s) = self;
+        s.write(b)
     }
 }
 
@@ -278,7 +270,6 @@ struct Srv {
     name: String,
     ip: String,
     setup: bool,
-    tls: Option<Ctx>,
 }
 
 impl Conn {
@@ -297,17 +288,22 @@ impl Conn {
             503 => "Busy",
             _ => "Error",
         };
-        let coop = if matches!(self.s, Stream::Tls(_)) {
-            "Cross-Origin-Opener-Policy: same-origin\r\n"
-        } else {
-            ""
-        }; // browsers ignore it on plain http
         let cc = if code == 304 || extra.contains("Cache-Control:") {
             ""
         } else {
             "Cache-Control: no-store\r\n"
         };
-        self.out = format!("HTTP/1.1 {code} {why}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\n{cc}X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\n{coop}Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'\r\n{extra}{}\r\n", body.len(), if close { "Connection: close\r\n" } else { "" }).into_bytes();
+        let cl = if code == 304 {
+            String::new()
+        } else {
+            format!("Content-Length: {}\r\n", body.len())
+        };
+        let conn = if close {
+            "Connection: close\r\n"
+        } else {
+            "Connection: keep-alive\r\nKeep-Alive: timeout=60\r\n"
+        };
+        self.out = format!("HTTP/1.1 {code} {why}\r\nContent-Type: {ct}\r\n{cl}{cc}X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'\r\n{extra}{conn}\r\n").into_bytes();
         (self.off, self.foff, self.close, self.file) = (0, 0, close, &[]);
         match body {
             Cow::Borrowed(b) => self.file = b,
@@ -335,17 +331,11 @@ impl Conn {
             false,
         ) {
             Ok((code, t, b, _)) => {
-                let sec = if matches!(self.s, Stream::Tls(_)) {
-                    "; Secure"
-                } else {
-                    ""
-                };
                 let ck = match t.as_str() {
                     "-" => String::new(),
-                    "!" => format!(
-                        "Set-Cookie: a8s=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict{sec}\r\n"
-                    ),
-                    t => format!("Set-Cookie: a8s={t}; Path=/; HttpOnly; SameSite=Strict{sec}\r\n"),
+                    "!" => "Set-Cookie: a8s=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict\r\n"
+                        .to_string(),
+                    t => format!("Set-Cookie: a8s={t}; Path=/; HttpOnly; SameSite=Strict\r\n"),
                 };
                 self.reply(
                     code,
@@ -424,14 +414,9 @@ impl Conn {
                 }
             }
         }
-        if ready || self.up.is_some() || matches!(self.s, Stream::Tls(_)) {
+        if ready || self.up.is_some() {
             let mut b = [0u8; 16384];
-            for _ in 0..if matches!(self.s, Stream::Tls(_)) {
-                4096
-            } else {
-                16
-            } {
-                // TLS: also empty the library's own buffer
+            for _ in 0..16 {
                 if self.inb.len() > HEAD + BODY {
                     break;
                 }
@@ -698,24 +683,8 @@ pub fn main(args: &[String]) -> Result<()> {
     let [name, ip, done] = args else {
         return Err(ErrorKind::InvalidInput.into());
     };
-    let tls = std::fs::read("/run/a8/tls.crt")
-        .ok()
-        .zip(std::fs::read("/run/a8/tls.key").ok())
-        .and_then(|(c, k)| Ctx::server(&c, &k));
     let l80 = TcpListener::bind("[::]:80").or_else(|_| TcpListener::bind("0.0.0.0:80"))?;
-    let l443 = if tls.is_some() {
-        TcpListener::bind("[::]:443")
-            .or_else(|_| TcpListener::bind("0.0.0.0:443"))
-            .ok()
-    } else {
-        None
-    };
-    let ls: Vec<(TcpListener, bool)> = std::iter::once((l80, false))
-        .chain(l443.map(|l| (l, true)))
-        .collect();
-    for (l, _) in &ls {
-        l.set_nonblocking(true)?
-    }
+    l80.set_nonblocking(true)?;
     std::os::unix::fs::chroot("/run/ctl")?;
     std::env::set_current_dir("/")?;
     sys::drop_to(100)?;
@@ -723,18 +692,15 @@ pub fn main(args: &[String]) -> Result<()> {
         name: name.clone(),
         ip: ip.clone(),
         setup: done == "1",
-        tls,
     };
     let mut cs: Vec<Conn> = Vec::new();
     loop {
-        let mut p: Vec<PollFd> = ls
-            .iter()
-            .map(|(l, _)| PollFd {
-                fd: l.as_raw_fd(),
-                events: IN,
-                revents: 0,
-            })
-            .collect();
+        let mut p: Vec<PollFd> = Vec::with_capacity(cs.len() + 1);
+        p.push(PollFd {
+            fd: l80.as_raw_fd(),
+            events: IN,
+            revents: 0,
+        });
         for c in &cs {
             p.push(PollFd {
                 fd: c.s.sock().as_raw_fd(),
@@ -744,62 +710,46 @@ pub fn main(args: &[String]) -> Result<()> {
         }
         sys::wait(&mut p, if cs.is_empty() { -1 } else { 5000 });
         let known = cs.len();
-        for (i, (l, tls)) in ls.iter().enumerate() {
-            if p[i].revents != 0 {
-                while let Ok((s, a)) = l.accept() {
-                    if cs.len() >= 24 {
+        if p[0].revents != 0 {
+            while let Ok((s, a)) = l80.accept() {
+                if cs.len() >= 32 {
+                    if let Some(idx) = (0..cs.len()).max_by_key(|i| cs[*i].t.elapsed()) {
+                        cs.swap_remove(idx);
+                    } else {
                         break;
                     }
-                    let a: SocketAddr = a;
-                    if s.set_nonblocking(true).is_err() {
-                        continue;
-                    }
-                    let _ = s.set_nodelay(true);
-                    let s = match (&srv.tls, tls) {
-                        (Some(c), true) => match c.accept(s) {
-                            Some(t) => Stream::Tls(t),
-                            None => continue,
-                        },
-                        _ => Stream::Plain(s),
-                    };
-                    cs.push(Conn {
-                        s,
-                        ip: a.ip(),
-                        inb: Vec::new(),
-                        out: Vec::new(),
-                        off: 0,
-                        file: &[],
-                        foff: 0,
-                        blast: 0,
-                        up: None,
-                        close: false,
-                        eof: false,
-                        drain: None,
-                        t: Instant::now(),
-                    })
                 }
+                let a: SocketAddr = a;
+                if s.set_nonblocking(true).is_err() {
+                    continue;
+                }
+                let _ = s.set_nodelay(true);
+                cs.push(Conn {
+                    s: Stream::Plain(s),
+                    ip: a.ip(),
+                    inb: Vec::new(),
+                    out: Vec::new(),
+                    off: 0,
+                    file: &[],
+                    foff: 0,
+                    blast: 0,
+                    up: None,
+                    close: false,
+                    eof: false,
+                    drain: None,
+                    t: Instant::now(),
+                })
             }
         }
         let mut i = 0;
         cs.retain_mut(|c| {
-            let rev = if i < known {
-                p[ls.len() + i].revents
-            } else {
-                0
-            };
+            let rev = if i < known { p[1 + i].revents } else { 0 };
             i += 1;
             if rev != 0 && !matches!(c.step(&srv, true), Ok(true)) {
                 return false;
             }
-            c.t.elapsed() < Duration::from_secs(if c.up.is_some() { 30 } else { 15 })
+            c.t.elapsed() < Duration::from_secs(if c.up.is_some() { 45 } else { 60 })
         });
-        // full house: drop whoever has been quiet the longest
-        if cs.len() >= 24
-            && let Some(i) = (0..cs.len()).max_by_key(|i| cs[*i].t.elapsed())
-            && cs[i].t.elapsed() > Duration::from_secs(2)
-        {
-            cs.swap_remove(i);
-        }
     }
 }
 pub fn hook(cmd: &str, body: &str) -> Result<()> {

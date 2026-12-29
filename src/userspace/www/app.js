@@ -19,10 +19,19 @@ let noteT;
 const note = t => { $('note').textContent = t; clearTimeout(noteT); noteT = setTimeout(() => $('note').textContent = '', 6000); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-async function api(cmd, data, raw) {
-  const r = await fetch('/api/' + cmd, { method: 'POST', headers: { 'X-A8': '1' }, body: raw || JSON.stringify(data || {}) }).catch(() => { throw Error('Router unreachable. Check your connection.'); });
+async function api(cmd, data, raw, ms = 8000) {
+  const ac = new AbortController();
+  const to = setTimeout(() => ac.abort(), ms);
+  let r;
+  try {
+    r = await fetch('/api/' + cmd, { method: 'POST', headers: { 'X-A8': '1' }, body: raw || JSON.stringify(data || {}), signal: ac.signal });
+  } catch (e) {
+    throw Error(e && e.name == 'AbortError' ? 'Request timed out. Retrying…' : 'Router unreachable. Check your connection.');
+  } finally {
+    clearTimeout(to);
+  }
   const j = await r.json().catch(() => ({ error: 'Invalid response from router.' }));
-  if (r.status == 401 && cmd != 'login' && cfg) { cfg = null; login(); }
+  if (r.status == 401 && cmd != 'login' && cfg) { cfg = null; setPolling(null); login(); }
   if (!r.ok) { const e = j.error || 'Request failed'; throw Error(e[0].toUpperCase() + e.slice(1) + '.'); }
   return j;
 }
@@ -122,9 +131,9 @@ function tunnel(text, host) {
 function inner(f, go, more) { const x = form(null, f, go, 'Save', more); x.className = ''; return x; }
 function file(name, text) { const u = URL.createObjectURL(new Blob([text])); h('a', { href: u, download: name }).click(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
 async function moveLan() { await api('set', { 'lan.ip': '192.168.10.1/24' }); moved('192.168.10.1/24'); }
-function moved(a) { const u = 'http://' + a.split('/')[0] + '/'; clearInterval(timer); put(card('Management address changed', h('p', {}, 'Reconnect to the network (or toggle Wi-Fi), then open:'), h('p', { class: 'big' }, h('a', { href: u }, u)))); }
+function moved(a) { const u = 'http://' + a.split('/')[0] + '/'; setPolling(null); put(card('Management address changed', h('p', {}, 'Reconnect to the network (or toggle Wi-Fi), then open:'), h('p', { class: 'big' }, h('a', { href: u }, u)))); }
 async function wait(t, more, ms = 8000) {
-  clearInterval(timer); cfg = null; $('top').hidden = true;
+  setPolling(null); cfg = null; $('top').hidden = true;
   put(card(null, h('p', { class: 'big' }, t), more && h('p', {}, more), h('p', { role: 'status' }, 'This page reloads automatically when ready.'), h('progress', { 'aria-label': 'Waiting for router' })));
   await sleep(ms);
   for (; ;) { try { await api('hello'); return start(); } catch { await sleep(3000); } }
@@ -141,11 +150,26 @@ const ADBLOCK_PRESETS = [
 ];
 
 // --- pages ------------------------------------------------------------------------------------
-let last, timer, hist = [], devs = [], pollFn = null;
+let last, timer, hist = [], devs = [], pollFn = null, navGen = 0, pollBusy = false;
 let liveOn = (() => { try { return localStorage.getItem('a8_live') !== '0'; } catch { return true; } })();
+const stopPolling = () => { if (timer) { clearTimeout(timer); timer = null; } };
+const schedulePoll = (gen) => {
+  stopPolling();
+  if (!liveOn || !pollFn || document.hidden || gen !== navGen) return;
+  timer = setTimeout(async () => {
+    timer = null;
+    if (!liveOn || !pollFn || document.hidden || gen !== navGen) return;
+    if (!pollBusy) {
+      pollBusy = true;
+      try { await pollFn(); } catch { const ts = $('dash-ts'); if (ts) ts.textContent = 'Connection slow — retrying…'; }
+      finally { pollBusy = false; }
+    }
+    schedulePoll(gen);
+  }, 5000);
+};
 const setPolling = fn => {
-  clearInterval(timer); timer = null; pollFn = fn || null;
-  if (liveOn && pollFn) timer = setInterval(() => pollFn().catch(() => {}), 5000);
+  stopPolling(); pollFn = fn || null;
+  schedulePoll(navGen);
 };
 const updateLiveBtn = () => {
   const b = $('live'); if (!b) return;
@@ -163,12 +187,14 @@ const pageOk = k => {
 const pages = {
   // === STATUS ===
   home: ['Overview', async () => {
+    const myGen = navGen;
     const box = h('div', { class: 'dash' });
     put(h('div', { class: 'page-h' }, h('h1', {}, 'Status Overview'), h('span', { class: 'help', id: 'dash-ts' }, '')), box);
     let tick = 0;
     const draw = async () => {
       st = await api('status');
-      if (tick++ % 2 == 0) devs = await api('devices').catch(() => devs);
+      if (myGen !== navGen) return;
+      if (tick++ % 2 == 0) { const d = await api('devices').catch(() => devs); if (myGen !== navGen) return; devs = d; }
       const w = st.wan, t = Date.now();
       let rate = null;
       if (last && t > last.t && t - last.t < 30000) {
@@ -293,7 +319,8 @@ const pages = {
         card(h('span', { class: 'card-h' }, 'Associated Devices & Leases (' + onlineCount + ' online / ' + sorted.length + ' total)', h('a', { href: '#dev', class: 'small-link' }, 'Manage →')), devTable),
       ].filter(Boolean));
     };
-    await draw(); setPolling(draw);
+    await draw();
+    if (myGen === navGen) setPolling(draw);
   }],
 
   dev: ['Associated Devices', async () => {
@@ -313,10 +340,12 @@ const pages = {
   }],
 
   usteer: ['usteer Roaming', async () => {
+    const myGen = navGen;
     const box = h('div', {});
     put(h('div', { class: 'page-h' }, h('h1', {}, 'usteer Roaming Status'), h('a', { href: '#roam', class: 'small-link' }, 'Configure →')), box);
     const draw = async () => {
       st = await api('status');
+      if (myGen !== navGen) return;
       const peers = st.usteer || [];
       const localNodes = (st.radios || []).filter(r => r.on);
       const hosts = [...new Set(peers.map(p => (p.name || p.bssid).split('.')[0]))];
@@ -350,7 +379,8 @@ const pages = {
               h('td', { class: 'soft' }, (p.age || 0) + 's ago')))
           ])))));
     };
-    await draw(); setPolling(draw);
+    await draw();
+    if (myGen === navGen) setPolling(draw);
   }],
 
   log: ['System Log', async () => {
@@ -964,15 +994,16 @@ function qr(text) {
 
 // --- startup, login, onboarding ---------------------------------------------------------------
 async function show() {
+  const myGen = ++navGen;
   setPolling(null); last = null; closeMenus();
   const k = location.hash.slice(1), p = pages[k] && pageOk(k) ? k : 'home';
   renderNav(p);
   document.title = pages[p][0] + ' – ' + hello.name;
-  try { await pages[p][1](); } catch (e) { if (cfg) put(h('p', { class: 'msg bad', role: 'alert' }, e.message), h('button', { onclick: show }, 'Retry')); }
+  try { await pages[p][1](); } catch (e) { if (cfg && myGen === navGen) put(h('p', { class: 'msg bad', role: 'alert' }, e.message), h('button', { onclick: show }, 'Retry')); }
 }
 const enter = async () => { await load(); st = await api('status'); updateLiveBtn(); $('top').hidden = false; $('name').textContent = hello.name = cfg['sys.name'] || 'router'; await show(); $('main').focus(); };
 function login() {
-  clearInterval(timer); $('top').hidden = true;
+  ++navGen; setPolling(null); $('top').hidden = true;
   put(h('h1', {}, hello.name || 'Router'), form('Sign in', [field('user', 'Username', 'text', { value: '', max: 32, auto: 'username' }), field('password', 'Password', 'pass', { value: '', auto: 'current-password' })], async v => { await api('login', v); hello.user = v.user; await enter(); }, 'Sign in'));
   $('main').querySelector('input').focus();
 }
@@ -1009,9 +1040,13 @@ $('live').onclick = () => {
   liveOn = !liveOn;
   try { localStorage.setItem('a8_live', liveOn ? '1' : '0'); } catch {}
   updateLiveBtn();
-  if (liveOn && pollFn) { pollFn().catch(() => {}); setPolling(pollFn); note('Live updates ON.'); }
-  else { clearInterval(timer); timer = null; note('Live updates paused.'); }
+  if (liveOn && pollFn) { const g = navGen; pollFn().catch(() => {}).finally(() => { if (g === navGen) schedulePoll(g); }); note('Live updates ON.'); }
+  else { stopPolling(); note('Live updates paused.'); }
 };
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopPolling();
+  else if (liveOn && pollFn) { const g = navGen; pollFn().catch(() => {}).finally(() => { if (g === navGen) schedulePoll(g); }); }
+});
 $('out').onclick = async () => { await api('logout').catch(() => {}); cfg = null; hist = []; devs = []; login(); };
 onhashchange = () => { if (cfg) show(); };
 start();

@@ -286,9 +286,8 @@ fn build(f: &Fw, offload: bool) -> Vec<Msg> {
         b.rule(c, r().icmp(1, (8, 8)).ok());
         b.rule(c, r().icmp(58, (128, 136)).ok());
     }
-    for p in [80, 443] {
-        b.rule("in_lan", r().l4(TCP).dport((p, p)).ok())
-    }
+    // admin UI: HTTP only (saves TLS handshake CPU/RAM on single-core router)
+    b.rule("in_lan", r().l4(TCP).dport((80, 80)).ok());
     if f.ssh {
         b.rule("in_lan", r().l4(TCP).dport((22, 22)).ok())
     }
