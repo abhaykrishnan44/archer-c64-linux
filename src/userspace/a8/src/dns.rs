@@ -872,14 +872,19 @@ fn fetch(ctx: &Ctx, url: &str, hops: u32, line: &mut dyn FnMut(&str)) -> Result<
     }
     Ok(())
 }
-/// `a8 ddnsget url [wan_ip]`: HTTPS GET DDNS webhook without logging the secret URL/token.
+/// `a8 ddnsget [wan_ip]`: reads secret HTTPS URL from stdin so it never appears in /proc/*/cmdline.
 pub fn ddnsget(args: &[String]) -> Result<()> {
     sys::drop_to(USER)?;
-    let raw = args.first().ok_or(ErrorKind::InvalidInput)?;
-    let url = if let Some(ip) = args.get(1) {
+    let mut raw = String::new();
+    std::io::stdin().lock().take(256).read_line(&mut raw)?;
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let url = if let Some(ip) = args.first() {
         raw.replace("%IP%", ip)
     } else {
-        raw.clone()
+        raw.to_string()
     };
     let ctx = Ctx::client().ok_or(ErrorKind::Other)?;
     let mut first = String::new();

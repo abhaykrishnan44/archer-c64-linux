@@ -3329,8 +3329,42 @@ impl Core {
         {
             self.ddns_at = Some(Instant::now());
             self.ddns_sent_ip = Some(wip);
-            let a = vec!["/sbin/a8".into(), "ddnsget".into(), ddns_url, wip.to_string()];
-            self.spawn(a, "ddnsget", 500);
+            // Pass secret URL via unlinked 0600 file on stdin so it never appears in /proc/*/cmdline
+            let tmp = "/run/a8/ddns.url";
+            let ok_file = {
+                use std::io::{Seek, SeekFrom};
+                use std::os::unix::fs::OpenOptionsExt;
+                fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .read(true)
+                    .mode(0o600)
+                    .open(tmp)
+                    .and_then(|mut f| {
+                        f.write_all(ddns_url.as_bytes())?;
+                        f.seek(SeekFrom::Start(0))?;
+                        let _ = fs::remove_file(tmp);
+                        Ok(f)
+                    })
+            };
+            if let Ok(f) = ok_file {
+                let a = vec!["/sbin/a8".into(), "ddnsget".into(), wip.to_string()];
+                let e = self
+                    .pipe
+                    .as_ref()
+                    .and_then(|p| p.try_clone().ok())
+                    .map(Stdio::from);
+                let mut cmd = svc::command(&a, None, e);
+                cmd.stdin(Stdio::from(f));
+                match cmd.spawn() {
+                    Ok(c) => {
+                        let _ = fs::write(format!("/proc/{}/oom_score_adj", c.id()), "500");
+                        self.once.push((c, "ddnsget"));
+                    }
+                    Err(e) => self.logs(&format!("ddnsget: {e}")),
+                }
+            }
         }
         // VPN server name: look it up, and again when the tunnel has gone quiet
         if self.c.on("vpn.on")
