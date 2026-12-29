@@ -635,8 +635,13 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
         } else {
             String::new()
         };
+        let sae = if sec == "wpa2" {
+            ""
+        } else {
+            "sae_pwe=2\nsae_require_mfp=1\n"
+        };
         format!(
-            "ssid2={}\nutf8_ssid=1\nignore_broadcast_ssid={}\nauth_algs=1\nwpa=2\nwpa_key_mgmt={mgmt}\nrsn_pairwise=CCMP\nieee80211w={pmf}\nsae_pwe=2\nsae_require_mfp=1\nmulticast_to_unicast=1\n{k}{extra}",
+            "ssid2={}\nutf8_ssid=1\nignore_broadcast_ssid={}\nauth_algs=1\nwpa=2\nwpa_key_mgmt={mgmt}\nrsn_pairwise=CCMP\nieee80211w={pmf}\n{sae}multicast_to_unicast=1\n{k}{extra}",
             hexs(ssid),
             hide as u8
         )

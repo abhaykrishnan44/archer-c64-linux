@@ -237,6 +237,8 @@ struct Core {
     clock: Clock,
     cpu: (Option<(u64, u64)>, u8),
     cpu_hist: VecDeque<u8>,
+    rate_prev: Option<(u64, u64, Instant)>,
+    rate_hist: VecDeque<(u64, u64)>,
     cpu_at: Instant,
     vpn_ep: Option<SocketAddr>,
     vpn_try: Option<Instant>,
@@ -2887,31 +2889,63 @@ impl Core {
         }
         arr.end()
     }
+    fn traffic_totals(&self, links: &[crate::net::Link]) -> (u64, u64) {
+        if self.ap_mode() {
+            // In Dumb AP mode br-lan only counts CPU-bound frames; sum physical switch & Wi-Fi ports.
+            links
+                .iter()
+                .filter(|x| {
+                    x.name == self.phys
+                        || self.ports.iter().any(|p| p == &x.name)
+                        || x.name.starts_with("wlan")
+                })
+                .fold((0u64, 0u64), |(r, t), x| (r + x.rx, t + x.tx))
+        } else {
+            let wan = self.wan();
+            links
+                .iter()
+                .find(|l| l.name == wan)
+                .map_or((0, 0), |wl| (wl.rx, wl.tx))
+        }
+    }
     fn sample_cpu(&mut self) {
         if self.cpu.0.is_some() && self.cpu_at.elapsed() < Duration::from_secs(10) {
             return;
         }
         self.cpu_at = Instant::now();
-        let Some((tot, idle)) = read_cpu_stat() else {
-            return;
-        };
-        if let Some((pt, pi)) = self.cpu.0 {
-            let dt = tot.saturating_sub(pt);
-            if dt > 0 {
-                let di = idle.saturating_sub(pi);
-                let pct = (dt.saturating_sub(di).saturating_mul(100) / dt).min(100) as u8;
-                self.cpu.1 = pct;
-                if self.cpu_hist.len() >= 60 {
-                    self.cpu_hist.pop_front();
+        if let Some((tot, idle)) = read_cpu_stat() {
+            if let Some((pt, pi)) = self.cpu.0 {
+                let dt = tot.saturating_sub(pt);
+                if dt > 0 {
+                    let di = idle.saturating_sub(pi);
+                    let pct = (dt.saturating_sub(di).saturating_mul(100) / dt).min(100) as u8;
+                    self.cpu.1 = pct;
+                    if self.cpu_hist.len() >= 60 {
+                        self.cpu_hist.pop_front();
+                    }
+                    self.cpu_hist.push_back(pct);
                 }
-                self.cpu_hist.push_back(pct);
+            }
+            self.cpu.0 = Some((tot, idle));
+        }
+        let links = self.net.links();
+        let (rx, tx) = self.traffic_totals(&links);
+        let now_i = Instant::now();
+        if let Some((pr, pt, pi)) = self.rate_prev {
+            let ms = now_i.duration_since(pi).as_millis() as u64;
+            if ms >= 1000 {
+                let r_bps = rx.saturating_sub(pr).saturating_mul(1000) / ms;
+                let t_bps = tx.saturating_sub(pt).saturating_mul(1000) / ms;
+                if self.rate_hist.len() >= 60 {
+                    self.rate_hist.pop_front();
+                }
+                self.rate_hist.push_back((r_bps, t_bps));
             }
         }
-        self.cpu.0 = Some((tot, idle));
+        self.rate_prev = Some((rx, tx, now_i));
     }
     fn status(&mut self) -> String {
         let links = self.net.links();
-        let wan = self.wan().to_string();
         let l = |n: &str| {
             links
                 .iter()
@@ -2934,20 +2968,7 @@ impl Core {
             .b("saved", self.store.persistent())
             .b("firewall", !self.fw_error);
         let mut w = Obj::new();
-        let (rx_tot, tx_tot) = if self.ap_mode() {
-            // In Dumb AP mode br-lan only counts CPU-bound frames; sum physical switch & Wi-Fi ports.
-            links
-                .iter()
-                .filter(|x| {
-                    x.name == self.phys
-                        || self.ports.iter().any(|p| p == &x.name)
-                        || x.name.starts_with("wlan")
-                })
-                .fold((0u64, 0u64), |(r, t), x| (r + x.rx, t + x.tx))
-        } else {
-            let wl = l(&wan);
-            (wl.rx, wl.tx)
-        };
+        let (rx_tot, tx_tot) = self.traffic_totals(&links);
         w.b(
             "cable",
             if self.up() {
@@ -3035,6 +3056,11 @@ impl Core {
             ch.item(&v.to_string());
         }
         o.raw("cpu_hist", &ch.end());
+        let mut rh = Obj::arr();
+        for &(r, t) in &self.rate_hist {
+            rh.item(&format!("[{r},{t}]"));
+        }
+        o.raw("rate_hist", &rh.end());
         let m = fs::read_to_string("/proc/meminfo").unwrap_or_default();
         let g = |k: &str| {
             m.lines()
@@ -4169,6 +4195,8 @@ pub fn main() -> Result<()> {
         log: VecDeque::new(),
         cpu: (None, 0),
         cpu_hist: VecDeque::with_capacity(60),
+        rate_prev: None,
+        rate_hist: VecDeque::with_capacity(60),
         cpu_at: t0,
         log_size: 0,
         pipe: Some(wr),

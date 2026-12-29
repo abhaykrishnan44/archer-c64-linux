@@ -174,7 +174,10 @@ const pages = {
       if (last && t > last.t && t - last.t < 30000) {
         rate = [Math.max(0, w.rx - last.rx) * 1000 / (t - last.t), Math.max(0, w.tx - last.tx) * 1000 / (t - last.t)];
         hist.push(rate);
-        if (hist.length > 30) hist.shift();
+        if (hist.length > 60) hist.shift();
+      } else if (st.rate_hist && st.rate_hist.length > 0 && hist.length == 0) {
+        hist = st.rate_hist.slice(-60);
+        rate = hist[hist.length - 1];
       }
       last = { t, rx: w.rx, tx: w.tx };
       const on = w.cable && (w.ip || w.ip6), u = w.wifi;
