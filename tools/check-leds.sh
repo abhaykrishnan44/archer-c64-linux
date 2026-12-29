@@ -12,7 +12,7 @@ LED_DIR="/sys/class/leds"
 AUTO=0
 [ "${1:-}" = "--auto" ] && AUTO=1
 
-if [ ! -d "$LED_DIR" ] || [ -z "$(ls -A "$LED_DIR" 2>/dev/null)" ]; then
+if [ ! -d "$LED_DIR" ]; then
   echo "error: no LEDs found in $LED_DIR" >&2
   exit 1
 fi
@@ -40,8 +40,16 @@ trap restore EXIT INT TERM
 echo "Found LEDs in $LED_DIR:"
 for d in "$LED_DIR"/*; do
   [ -d "$d" ] || continue
-  name="$(basename "$d")"
-  trig="$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$d/trigger" 2>/dev/null || echo none)"
+  name="${d##*/}"
+  trig="none"
+  if [ -r "$d/trigger" ]; then
+    raw="$(cat "$d/trigger" 2>/dev/null || echo "")"
+    for tok in $raw; do
+      case "$tok" in
+        \[*\]) trig="${tok#\[}"; trig="${trig%\]}"; break ;;
+      esac
+    done
+  fi
   bright="$(cat "$d/brightness" 2>/dev/null || echo 0)"
   printf '%s|%s|%s\n' "$name" "$trig" "$bright" >> "$TMP_STATE"
   echo "  - $name (was trigger=$trig, brightness=$bright)"
@@ -54,7 +62,7 @@ echo "All LEDs turned OFF. Testing each LED one by one..."
 RESULTS=""
 for d in "$LED_DIR"/*; do
   [ -d "$d" ] || continue
-  name="$(basename "$d")"
+  name="${d##*/}"
   echo ""
   echo ">>> NOW BLINKING: $name"
   echo timer > "$d/trigger" 2>/dev/null || true
