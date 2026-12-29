@@ -193,10 +193,12 @@ def full():
         if updown(name, True):
             start_ap(g, name, band)
     for i, name, band in plan:
-        if band:        # must be refused: radar detection is not supported
+        if band:        # DFS AP: beaconing before CAC is refused; CAC can start
             idx = socket.if_nametoindex(name)
             g.nl(f'{name} stop AP', 16, attr(3, idx))
-            g.nl(f'{name} channel 52 (radar), refusal expected', 65,
+            g.nl(f'{name} channel 52 (radar) before CAC, refusal expected', 65,
+                 attr(3, idx) + attr(38, 5260) + attr(159, 1) + attr(160, 5260))
+            g.nl(f'{name} start CAC on channel 52', 94,
                  attr(3, idx) + attr(38, 5260) + attr(159, 1) + attr(160, 5260))
     return [name for i, name, band in plan]
 

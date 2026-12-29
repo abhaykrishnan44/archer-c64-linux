@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const DRIVER: &str = "bus/platform/drivers/mt7626-wmac";
-/// One access point interface and the channels it may start on by itself (no radar or passive ones).
+/// One access point interface and the channels it may start on (DFS/radar allowed after CAC; passive-only channels excluded).
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Phy {
     pub dev: String,
@@ -76,6 +76,8 @@ pub fn set_txpower(phy: u32, dbm: u32) -> Result<()> {
 }
 /// (wiphy, channel) for every channel allowed by the regulatory db.
 /// When `sta` is true, passive/DFS channels are kept so client uplink can join them.
+/// For AP mode, radar/DFS channels are kept (CAC runs before beaconing); passive-only
+/// channels marked NO-IR are excluded.
 fn usable_mode(b: &[u8], sta: bool) -> Vec<(u32, u32)> {
     let a = |t: u16| Attrs(b).find(|x| x.0 == t).map(|x| x.1);
     let Some(w) = a(1).map(|w| g32(w, 0)) else {
@@ -88,7 +90,7 @@ fn usable_mode(b: &[u8], sta: bool) -> Vec<(u32, u32)> {
                 let has = |t: u16| Attrs(f).any(|x| x.0 == t);
                 if let Some(c) = Attrs(f).find(|x| x.0 == 1).and_then(|x| chan(g32(x.1, 0)))
                     && !has(2)
-                    && (sta || (!has(3) && !has(5)))
+                    && (sta || !has(3))
                 {
                     v.push((w, c))
                 }
@@ -747,7 +749,7 @@ mod tests {
                 });
             });
         });
-        assert_eq!(usable(&m.0), [(7, 36), (7, 149)]);
+        assert_eq!(usable(&m.0), [(7, 36), (7, 52), (7, 149)]);
         assert!(usable(&m.0[..9]).is_empty());
     }
 }

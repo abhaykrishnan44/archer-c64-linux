@@ -30,7 +30,7 @@ d = w('devices')[1]; check('device list shows the station with signal', any(x['s
 o = sta([f'ssid={hx}', 'key_mgmt=WPA-PSK', f'psk="{KEY}"', 'freq_list=2412 2417 2422 2427 2432 2437 2442 2447 2452 2457 2462']); check('WPA2 in mixed mode', 'WPA2-PSK' in o, o)
 o = sta([f'ssid={hx}', 'key_mgmt=SAE', f'sae_password="{KEY}"', 'ieee80211w=2', 'freq_list=5180']); check('WPA3 on 5 GHz channel 36', 'freq=5180' in o, o); check('address over 5 GHz', 'lease of 192.168.77.' in dhcp())
 check('80 MHz wide', 'secondary' in r.sh('/mnt/wpacli -p /run/tmp/wpa signal_poll') or 'WIDTH=80' in r.sh('/mnt/wpacli -p /run/tmp/wpa signal_poll'), r.sh('/mnt/wpacli -p /run/tmp/wpa signal_poll'))
-for ch in ('52', '100', '144'): check(f'radar channel {ch} refused', w('set', {'wifi.chan5': ch})[0] == 400)
+for ch in ('52', '100', '144'): check(f'DFS channel {ch} accepted', w('set', {'wifi.chan5': ch})[0] == 200)
 for ch in ('12', '13', '14'): check(f'2.4 GHz channel {ch} refused', w('set', {'wifi.chan2': ch})[0] == 400)
 check('channel 149 and WPA3 only', w('set', {'wifi.chan5': '149', 'wifi.sec': 'wpa3', 'guest.on': '1', 'guest.ssid': 'Gast', 'guest.key': 'gast zugang 1'})[0] == 200); time.sleep(6)
 o = sta([f'ssid={hx}', 'key_mgmt=SAE', f'sae_password="{KEY}"', 'ieee80211w=2', 'freq_list=5745']); check('WPA3 on channel 149', 'freq=5745' in o, o)

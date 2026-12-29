@@ -75,7 +75,7 @@ js("location.hash='vpn'"); time.sleep(1); fill({'name': 'Phone of Ä. "x"'}); cl
 conf = js("[...document.querySelectorAll('pre')].map(p=>p.textContent).filter(t=>t.includes('PrivateKey'))[0]"); z = subprocess.run(['zbarimg', '-q', '--raw', OUT + '/qr-phone.png'], capture_output=True, text=True).stdout
 check('QR code read by an independent decoder gives the exact configuration', z.strip() == conf.strip() and 'PrivateKey' in z, (z[:80], conf[:80])); print('QR text length', len(conf))
 os.unlink(OUT + '/qr-phone.png')
-js("location.hash='wifi'"); time.sleep(1); ch = js("[...document.querySelector('[name=\"wifi.chan5\"]').options].map(o=>o.value).join(' ')"); check('5 GHz list has only allowed channels', ch == '0 36 40 44 48 149 153 157 161 165', ch)
+js("location.hash='wifi'"); time.sleep(1); ch = js("[...document.querySelector('[name=\"wifi.chan5\"]').options].map(o=>o.value).join(' ')"); check('5 GHz list has all allowed channels including DFS', ch == '0 36 40 44 48 52 56 60 64 100 104 108 112 116 120 124 128 132 136 140 144 149 153 157 161 165', ch)
 js("location.hash='sys'"); check('System page: tunnel connected', until(lambda: 'Management from far away' in text() and 'Connected' in text(), 10)); shot('sys-tunnel-phone')
 TF = "document.querySelector('[name=\"mgmt.on\"]').closest('form').requestSubmit()"
 fill({'mgmt.host': '198.51.100.1:51999'}); js(TF); check('another server address', until(lambda: w('config')[1]['mgmt.host'] == '198.51.100.1:51999', 10)); time.sleep(2); v.sh('wg set a8mgmt listen-port 51999'); check('the tunnel follows it', until(lambda: '"version"' in ssh('10.0.9.3'), 60, 2))

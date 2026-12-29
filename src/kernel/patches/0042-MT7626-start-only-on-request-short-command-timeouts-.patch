@@ -69,8 +69,8 @@ index c56a94ddc..05954dab1 100644
 +	if (is_mt7626(&phy->dev->mt76))
 +		wiphy->regulatory_flags |= REGULATORY_COUNTRY_IE_IGNORE;
  
- 	/* UNKNOWN: radar detection on MT7626, so do not offer DFS channels */
- 	if (is_mt7663(&phy->dev->mt76) || is_mt7626(&phy->dev->mt76)) {
+ 	/* MT7626: allow AP on DFS channels (CAC via mac80211; radar detector is a no-op) */
+ 	if (is_mt7663(&phy->dev->mt76)) {
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7615/main.c b/drivers/net/wireless/mediatek/mt76/mt7615/main.c
 index eb9c754ac..9a3f75106 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7615/main.c

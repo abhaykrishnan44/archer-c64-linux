@@ -39,7 +39,7 @@ Comments in the code say how each fact is known: PROVEN, VENDOR (from TP-Link's 
 - To start if power, chip id, reset or DMA are not in a known state. The log names the register.
 - To start without valid calibration data of this unit.
 - To use more power than calibrated.
-- 5 GHz channels that need radar detection.
+- To run radar detection on 5 GHz DFS channels; AP mode on branch `c64` allows them with the mac80211 CAC timer only (no radar detection).
 
 If the radio firmware stops answering, both Wi-Fi interfaces go away and the wired side carries on. If the start of the radio takes the whole router down, the next start leaves it off, and the page offers to try again.
 

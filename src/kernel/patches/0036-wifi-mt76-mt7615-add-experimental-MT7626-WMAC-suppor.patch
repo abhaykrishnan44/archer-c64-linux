@@ -513,8 +513,8 @@ index d0d880f8c..c56a94ddc 100644
 +	if (is_mt7626(&phy->dev->mt76))
 +		wiphy->txq_memory_limit = MT7626_TXQ_MEMORY_LIMIT;
 +
-+	/* UNKNOWN: radar detection on MT7626, so do not offer DFS channels */
-+	if (is_mt7663(&phy->dev->mt76) || is_mt7626(&phy->dev->mt76)) {
++	/* MT7626: allow AP on DFS channels (CAC via mac80211; radar detector is a no-op) */
++	if (is_mt7663(&phy->dev->mt76)) {
  		wiphy->iface_combinations = if_comb;
  		wiphy->n_iface_combinations = ARRAY_SIZE(if_comb);
  	} else {

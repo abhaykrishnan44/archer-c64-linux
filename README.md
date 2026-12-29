@@ -13,7 +13,7 @@ A small router firmware for one inexpensive router platform: Linux 6.12 with dri
 - **It is not from TP-Link or MediaTek**, and neither has anything to do with it. "TP-Link" and "Archer" are used only to say which device this is about. Installing it may end your warranty.
 - **There is no support and no warranty of any kind.** The code is published as it is. See the licences for the full wording.
 - **Security has not been reviewed by anyone independent.** Do not rely on it to protect something important.
-- **Country rules (fork branch `c64`):** Upstream defaults to US only. Branch `c64` adds a `wifi.country` selector (`US`, `IN`, `DE`, `GB`, `CA`, `AU`, `JP`) and allows **client/repeater uplink (STA) only** to join country-allowed DFS channels (`52–144`). Own AP mode stays strictly non-DFS (`36–48`, `149–165`). Following the radio rules in your country is your responsibility.
+- **Country rules (fork branch `c64`):** Upstream defaults to US only. Branch `c64` adds a `wifi.country` selector (`US`, `IN`, `DE`, `GB`, `CA`, `AU`, `JP`) and allows client/repeater uplink (STA) to join country-allowed DFS channels (`52–144`). AP mode can also transmit on country-allowed DFS channels after the mac80211 CAC timer (~60 s; no hardware radar detector). Following the radio rules in your country is your responsibility.
 
 ## What is here, and what is not
 
@@ -51,7 +51,7 @@ Speeds are single measurements in one home. Yours will differ.
 - Once in about 38 starts, the router's own 5 GHz network sent no broadcasts until it was switched off and on. The cause is not known.
 - The speed towards a client on the router's own 5 GHz network was uneven after one start.
 - No hardware acceleration: the one processor core moves every packet. That is what limits downloads.
-- No radar detection, so AP mode refuses the 5 GHz DFS channels 52-144 (on branch `c64`, STA/repeater uplink may join DFS channels allowed by the selected country).
+- No radar detection: AP mode on branch `c64` allows the 5 GHz DFS channels 52-144 selected by country after a CAC wait (~60 s), but cannot detect radar and vacate the channel.
 - The rest is in [docs/](docs/).
 
 ## Building and installing
