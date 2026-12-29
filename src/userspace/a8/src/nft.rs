@@ -27,6 +27,7 @@ pub struct Fw {
     pub open: bool, // set-up finished: sharing allowed
     pub ap: bool,   // Dumb AP bridge mode (skip DNS redirect!)
     pub aux: Option<(String, bool)>, // optional routed aux port (e.g. lan2 -> 192.168.50.1/24, masq)
+    pub aux_dnat: Option<(Ipv4Addr, Ipv4Addr)>, // optional (br-lan alias IP, aux target IP) DNAT
     pub ssh: bool,
     pub usteer: bool,
     pub ping: bool,
@@ -441,6 +442,19 @@ fn build(f: &Fw, offload: bool) -> Vec<Msg> {
         if let Some((v, _)) = f.vpn {
             b.rule("post", r().oif(v).masq())
         }
+    }
+    if let Some((alias, target)) = f.aux_dnat {
+        b.rule(
+            "pre",
+            r().v4()
+                .iif(f.lan)
+                .load(1, 16, 4)
+                .cmp(0, &alias.octets())
+                .imm(1, &target.octets())
+                .x("nat", |m| {
+                    m.be32(1, 1).be32(2, 2).be32(3, 1);
+                }),
+        );
     }
     if !f.ap && (f.force_dns || !f.open) {
         for p in [UDP, TCP] {

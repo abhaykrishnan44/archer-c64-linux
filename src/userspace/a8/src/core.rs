@@ -46,6 +46,8 @@ const PROF_KEYS: &[&str] = &[
     "aux.port",
     "aux.ip",
     "aux.masq",
+    "aux.alias",
+    "aux.target",
     "uplink.on",
     "uplink.band",
     "uplink.ssid",
@@ -1213,12 +1215,18 @@ impl Core {
                 };
             }
             self.v4.clash = false;
-            let addrs: Vec<Addr> = self
+            let mut addrs: Vec<Addr> = self
                 .v4
                 .ip
                 .iter()
                 .map(|(a, l)| Addr::new((*a).into(), *l))
                 .collect();
+            if aux_on
+                && let Ok(alias) = c.get("aux.alias").parse::<Ipv4Addr>()
+                && !self.v4.ip.is_some_and(|(a, _)| a == alias)
+            {
+                addrs.push(Addr::new(alias.into(), len));
+            }
             self.net.set_addrs(br, false, &addrs)?;
             self.net
                 .flush_routes(false, |t, o| t != 254 || (o != br && Some(o) != aux_idx));
@@ -1240,8 +1248,15 @@ impl Core {
         }
         // home network
         let br = self.net.create("br-lan", "bridge", 0, |_| {})?;
-        self.net
-            .set_addrs(br, false, &[Addr::new(ip.into(), len)])?;
+        let mut lan_addrs = vec![Addr::new(ip.into(), len)];
+        if c.on("aux.on")
+            && self.ready()
+            && let Ok(alias) = c.get("aux.alias").parse::<Ipv4Addr>()
+            && alias != ip
+        {
+            lan_addrs.push(Addr::new(alias.into(), len));
+        }
+        self.net.set_addrs(br, false, &lan_addrs)?;
         let _ = self.apply_aux(br);
         // guest network
         let guest = c.on("guest.on") && self.ready();
@@ -1430,6 +1445,14 @@ impl Core {
             open: self.ready() && !self.ap_mode(),
             ap: self.ap_mode(),
             aux: aux_port.map(|p| (p, c.on("aux.masq"))),
+            aux_dnat: (c.on("aux.on") && self.ready())
+                .then(|| {
+                    Some((
+                        c.get("aux.alias").parse().ok()?,
+                        c.get("aux.target").parse().ok()?,
+                    ))
+                })
+                .flatten(),
             ssh: c.on("ssh.on"),
             usteer: WITH_ROAMING && c.on("wifi.usteer"),
             ping: c.on("fw.ping"),

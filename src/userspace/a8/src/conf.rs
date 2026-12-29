@@ -95,6 +95,8 @@ pub static DEFS: &[Def] = &[
     d("aux.port", One(&["lan1", "lan2", "lan3", "lan4"]), "lan2"),
     d("aux.ip", Cidr4(16, 29), "192.168.50.1/24"),
     d("aux.masq", Bool, "1"),
+    d("aux.alias", Opt(&Ip4), ""),
+    d("aux.target", Opt(&Ip4), ""),
     d("sys.console", Bool, "1"),
     d("ntp.on", Bool, "1"),
     d("ntp.dhcp", Bool, "1"),

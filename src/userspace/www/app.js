@@ -716,7 +716,10 @@ const pages = {
       h('div', { class: 'form-g' },
         field('aux.port', 'Physical port', [['lan1', 'lan1'], ['lan2', 'lan2'], ['lan3', 'lan3'], ['lan4', 'lan4']]),
         field('aux.ip', 'Subnet IPv4 (CIDR)', 'text', { hint: '192.168.50.1/24' })),
-      field('aux.masq', 'Masquerade LAN → Aux traffic (NAT)', 'check')
+      field('aux.masq', 'Masquerade LAN → Aux traffic (NAT)', 'check'),
+      h('div', { class: 'form-g' },
+        field('aux.alias', 'Alias IP on br-lan (optional DNAT)', 'text', { hint: '192.168.1.250' }),
+        field('aux.target', 'DNAT target IP on aux port', 'text', { hint: '192.168.50.10' }))
     ], 'Aux port updated.');
     if (cfg['sys.mode'] == 'ap') {
       return put(h('h1', {}, 'Interfaces (WAN & LAN)'),
