@@ -57,7 +57,6 @@ pub struct LocalNode {
 
 #[derive(Clone)]
 pub struct PeerNode {
-    pub host_id: u32,
     pub name: String,
     pub ssid: String,
     pub bssid: [u8; 6],
@@ -165,7 +164,6 @@ impl Usteer {
         }
         for (_, node_body) in iter_attrs(nodes_buf) {
             let mut p = PeerNode {
-                host_id,
                 name: String::new(),
                 ssid: String::new(),
                 bssid: [0; 6],

@@ -3,6 +3,9 @@
 /refs/
 /stock/
 *.bin
+*.sha256
+*.zip
+/backup-private/
 *.squashfs
 *.pem
 *.key
