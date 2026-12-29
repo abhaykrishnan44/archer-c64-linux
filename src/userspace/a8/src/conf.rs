@@ -207,6 +207,7 @@ pub static DEFS: &[Def] = &[
     d("dns.custom", Rec(&[Net, Opt(&Host), Opt(&Key32)]), ""),
     d("dns.force", Bool, "0"),
     d("dns.block", Bool, "0"),
+    d("dns.ap", Bool, "0"),
     l("dns.list", Url, 4),
     l("dns.deny", Host, 64),
     l("dns.allow", Host, 64),

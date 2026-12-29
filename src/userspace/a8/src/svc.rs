@@ -301,6 +301,26 @@ pub fn dnsmasq(c: &Conf, w: &Wan, own_dns: bool) -> Spec {
         vec![f("/run/a8/dnsmasq.conf", t)],
     )
 }
+/// DNS-only dnsmasq for Dumb AP mode (no DHCP/RA — safe alongside a main PPPoE/DHCP router).
+pub fn dnsmasq_ap(c: &Conf, w: &Wan, own_dns: bool) -> Spec {
+    let name = c.get("sys.name");
+    let mut t = format!(
+        "user=dnsmasq\ngroup=dnsmasq\npid-file=/run/dnsmasq/pid\nbind-dynamic\ninterface=br-lan\nno-dhcp-interface=br-lan\nno-hosts\nno-resolv\nlocalise-queries\ndomain=lan\nlocal=/lan/\ndomain-needed\nbogus-priv\nstop-dns-rebind\ncache-size=500\nedns-packet-max=1232\ndns-forward-max=100\nmin-port=1024\ninterface-name={name}.lan,br-lan\ninterface-name={name},br-lan\n"
+    );
+    if own_dns {
+        t += "server=127.0.0.1#5353\n";
+    } else {
+        for d in w.dns {
+            t += &format!("server={d}\n");
+        }
+    }
+    spec(
+        "dnsmasq",
+        0,
+        &["/sbin/dnsmasq", "-k", "-C", "/run/a8/dnsmasq.conf"],
+        vec![f("/run/a8/dnsmasq.conf", t)],
+    )
+}
 /// Everything goes through the VPN, or nowhere.
 pub fn only_vpn(c: &Conf) -> bool {
     c.on("setup.done") && c.on("vpn.on") && c.on("vpn.all")

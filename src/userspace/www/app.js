@@ -638,7 +638,16 @@ const pages = {
     const txt = k => list(k).map(x => x[1]).join('\n');
     const allowed = new Set(list('dns.allow').map(x => x[1].toLowerCase()));
     const ds = st.dns;
+    const apIp = (st.wan && st.wan.ip) || (cfg['lan.ip'] || '').split('/')[0] || 'this AP';
+    const apDnsBanner = cfg['sys.mode'] == 'ap' && (cfg['dns.ap'] == '1'
+      ? h('div', { class: 'msg' },
+          h('p', {}, h('b', {}, 'DNS-only + Adblock active in Dumb AP mode.'), ' DHCP stays off. Point clients or your main router\'s DHCP DNS option to ', h('b', { class: 'mono' }, apIp), '.'),
+          h('div', { class: 'row' }, h('button', { type: 'button', class: 'danger sm', onclick: async () => { await save({ 'dns.ap': '0' }); show(); } }, 'Disable in AP mode')))
+      : h('div', { class: 'msg' },
+          h('p', {}, h('b', {}, 'Why DNS & Adblock are not running: '), 'This router is in Dumb AP mode, so dnsmasq, DoT, and blocklist syncing are paused by default because your main router handles DHCP/DNS.'),
+          h('div', { class: 'row' }, h('button', { type: 'button', class: 'sm', onclick: async () => { await save({ 'dns.ap': '1' }); show(); } }, 'Enable anyway (DNS-only + Adblock)'))));
     put(h('h1', {}, 'DNS & Adblock'),
+      apDnsBanner,
       card(h('span', { class: 'card-h' }, 'Adblock Status (built-in daily updater)', h('button', { type: 'button', class: (cfg['dns.block'] == '1' ? 'danger' : '') + ' sm', onclick: async () => { await save({ 'dns.block': cfg['dns.block'] == '1' ? '0' : '1' }); show(); } }, cfg['dns.block'] == '1' ? 'Disable' : 'Enable')), h('div', { class: 'wmeta' },
         h('span', {}, 'State: ', badge(cfg['dns.block'] == '1' ? (st.dns_ok ? 'ok' : 'warn') : 'idle', cfg['dns.block'] == '1' ? (st.dns_ok ? 'Active (updates daily)' : 'Enabled — awaiting sync') : 'Disabled')),
         ds && h('span', {}, 'Domains loaded: ', h('b', { class: 'mono' }, ds.names.toLocaleString())),

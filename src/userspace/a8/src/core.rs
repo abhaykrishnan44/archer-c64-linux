@@ -1531,6 +1531,15 @@ impl Core {
             if c.get("ap.proto") == "dhcp" {
                 want.push(svc::ap_dhcp(c));
             }
+            if c.on("dns.ap") {
+                let dns = self.isp_dns();
+                let w = Wan { dns: &dns };
+                let own = svc::own_dns(c);
+                want.push(svc::dnsmasq_ap(c, &w, own));
+                if own {
+                    want.push(svc::dns(c, &w));
+                }
+            }
             for r in &self.radios {
                 want.extend(svc::hostapd(
                     c,
@@ -3697,6 +3706,7 @@ impl Core {
             t.elapsed() > Duration::from_secs(if self.lists_ok { 86400 } else { 600 })
         });
         if self.ready()
+            && (!self.ap_mode() || self.c.on("dns.ap"))
             && self.c.on("dns.block")
             && !urls.is_empty()
             && due
