@@ -2444,7 +2444,8 @@ impl Core {
                 let slot = match a("slot") {
                     "0" => "prof.0",
                     "1" => "prof.1",
-                    _ => return (err(400, "invalid profile slot (use 0 or 1)"), None),
+                    "2" => "prof.2",
+                    _ => return (err(400, "invalid profile slot (use 0, 1, or 2)"), None),
                 };
                 let name = a("name").trim();
                 if name.is_empty() || name.len() > 32 {
@@ -2465,7 +2466,8 @@ impl Core {
                 let slot = match a("slot") {
                     "0" => "prof.0",
                     "1" => "prof.1",
-                    _ => return (err(400, "invalid profile slot (use 0 or 1)"), None),
+                    "2" => "prof.2",
+                    _ => return (err(400, "invalid profile slot (use 0, 1, or 2)"), None),
                 };
                 let raw = self.c.get(slot).to_string();
                 if raw.is_empty() {
@@ -2495,7 +2497,8 @@ impl Core {
                 let slot = match a("slot") {
                     "0" => "prof.0",
                     "1" => "prof.1",
-                    _ => return (err(400, "invalid profile slot (use 0 or 1)"), None),
+                    "2" => "prof.2",
+                    _ => return (err(400, "invalid profile slot (use 0, 1, or 2)"), None),
                 };
                 let mut n = self.c.clone();
                 if let Err(e) = n.set(slot, "") {
@@ -2816,7 +2819,7 @@ impl Core {
                 .unwrap_or_default()
         };
         let mut arr = Obj::arr();
-        for (i, slot) in ["prof.0", "prof.1"].iter().enumerate() {
+        for (i, slot) in ["prof.0", "prof.1", "prof.2"].iter().enumerate() {
             let raw = self.c.get(slot);
             if raw.is_empty() {
                 continue;

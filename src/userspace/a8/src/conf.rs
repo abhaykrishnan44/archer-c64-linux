@@ -258,6 +258,7 @@ pub static DEFS: &[Def] = &[
     i("tls.cert", B64(2048), ""),
     i("prof.0", Str(0, 1536), ""),
     i("prof.1", Str(0, 1536), ""),
+    i("prof.2", Str(0, 1536), ""),
 ];
 
 pub fn find(key: &str) -> Option<&'static Def> {

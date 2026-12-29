@@ -742,7 +742,7 @@ const pages = {
     const apProto = field('ap.proto', 'Management IP assignment', [['dhcp', 'DHCP client (recommended)'], ['static', 'Static IPv4']]);
     const apStatic = h('div', {}, field('lan.ip', 'IPv4 address (CIDR)', 'text', { hint: '192.168.1.2/24' }), field('ap.gw', 'Gateway', 'text', { hint: '192.168.1.1' }), field('ap.dns', 'DNS server', 'text', { hint: '192.168.1.1' }));
     const apBox = h('div', {}, pick(apProto, { static: apStatic }));
-    const slotCards = [0, 1].map(slot => {
+    const slotCards = [0, 1, 2].map(slot => {
       const pr = profs.find(x => x.slot == slot);
       return h('div', { class: 'pcard' },
         h('div', { class: 'pcard-h' }, h('b', {}, pr ? pr.name : 'Slot ' + (slot + 1) + ' (empty)'), badge(pr ? (pr.mode == 'ap' ? 'ok' : 'idle') : 'idle', pr ? (pr.mode == 'ap' ? 'Dumb AP' : pr.up_on == '1' ? 'Repeater' : 'Router') : 'Empty')),
