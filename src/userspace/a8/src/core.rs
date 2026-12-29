@@ -154,6 +154,8 @@ struct Clock {
     wait: u64,
     idx: usize,
     sock: Option<(UdpSocket, [u8; 8])>,
+    ntp_ips: Vec<IpAddr>,
+    ntp_at: Option<Instant>,
 }
 /// The client that brings the internet over Wi-Fi: what it told us last.
 #[derive(Default)]
@@ -2256,6 +2258,7 @@ impl Core {
             "ntpnow" => {
                 self.clock.next = Instant::now();
                 self.clock.wait = 4;
+                self.clock.ntp_at = None;
                 done()
             }
             "zram" => {
@@ -3456,9 +3459,12 @@ impl Core {
                         self.services()
                     }
                     self.clock.sock = None;
-                    // often enough to notice when the internet stops working behind a connection that looks fine
-                    (self.clock.next, self.clock.wait) =
-                        (Instant::now() + Duration::from_secs(64), 4);
+                    // In Dumb AP mode there is no online() check; poll every 10 min once synced.
+                    (self.clock.next, self.clock.wait) = (
+                        Instant::now()
+                            + Duration::from_secs(if self.ap_mode() { 600 } else { 64 }),
+                        4,
+                    );
                     // remember roughly what year it is for the next start (one flash write a month)
                     if t - self.c.get("time.last").parse::<i64>().unwrap_or(0) > 30 * 86400 {
                         let _ = self.c.set("time.last", &t.to_string());
@@ -3480,24 +3486,45 @@ impl Core {
         if self.clock.sock.is_some() {
             self.clock.miss += 1;
             // no answer: ask our name service something, past the cache, so that online() has something to go by
-            let id = sys::random::<2>();
-            let q = [
-                &id[..],
-                b"\x01\0\0\x01\0\0\0\0\0\0\x07example\x03com\0\0\x01\0\x01",
-            ]
-            .concat();
-            let _ = UdpSocket::bind("127.0.0.1:0").and_then(|s| s.send_to(&q, "127.0.0.1:5353"));
-        }
-        let mut srv: Vec<IpAddr> = Vec::new();
-        for (_, h) in self.c.list("ntp.srv") {
-            if let Ok(ip) = h.parse::<IpAddr>() {
-                srv.push(ip);
-            } else if let Ok(mut it) = std::net::ToSocketAddrs::to_socket_addrs(&(h, 123))
-                && let Some(a) = it.next()
-            {
-                srv.push(a.ip());
+            if !self.ap_mode() {
+                let id = sys::random::<2>();
+                let q = [
+                    &id[..],
+                    b"\x01\0\0\x01\0\0\0\0\0\0\x07example\x03com\0\0\x01\0\x01",
+                ]
+                .concat();
+                let _ =
+                    UdpSocket::bind("127.0.0.1:0").and_then(|s| s.send_to(&q, "127.0.0.1:5353"));
             }
         }
+        if self
+            .clock
+            .ntp_at
+            .is_none_or(|t| t.elapsed() > Duration::from_secs(6 * 3600))
+        {
+            self.clock.ntp_ips.clear();
+            let dns_sa = if !self.ap_mode() {
+                Some(SocketAddr::from(([127, 0, 0, 1], 5353)))
+            } else {
+                self.v4
+                    .dns
+                    .first()
+                    .copied()
+                    .or(self.v4.gw.map(IpAddr::from))
+                    .map(|ip| SocketAddr::new(ip, 53))
+            };
+            for (_, h) in self.c.list("ntp.srv") {
+                if let Ok(ip) = h.parse::<IpAddr>() {
+                    self.clock.ntp_ips.push(ip);
+                } else if let Some(sa) = dns_sa
+                    && let Some(ip) = resolve_a(h, sa)
+                {
+                    self.clock.ntp_ips.push(ip);
+                }
+            }
+            self.clock.ntp_at = Some(Instant::now());
+        }
+        let mut srv: Vec<IpAddr> = self.clock.ntp_ips.clone();
         if !self.clock.synced && self.c.on("ntp.dhcp") {
             srv.extend(self.v4.ntp.iter().copied());
         }
@@ -4099,6 +4126,64 @@ fn stations(bss: &str) -> Vec<(String, String)> {
     let _ = fs::remove_file(me);
     v
 }
+/// Short-timeout (300 ms) UDP A-record lookup directly to `dns`, avoiding blocking musl getaddrinfo.
+fn resolve_a(host: &str, dns: SocketAddr) -> Option<IpAddr> {
+    let id = sys::random::<2>();
+    let mut q = vec![id[0], id[1], 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    for l in host.trim_end_matches('.').split('.') {
+        if l.is_empty() || l.len() > 63 {
+            return None;
+        }
+        q.push(l.len() as u8);
+        q.extend_from_slice(l.as_bytes());
+    }
+    q.extend_from_slice(&[0, 0, 1, 0, 1]);
+    let s = UdpSocket::bind(if dns.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).ok()?;
+    s.set_read_timeout(Some(Duration::from_millis(300))).ok()?;
+    s.send_to(&q, dns).ok()?;
+    let mut b = [0u8; 512];
+    let n = s.recv(&mut b).ok()?;
+    if n < 12 || b[0] != id[0] || b[1] != id[1] {
+        return None;
+    }
+    let qd = u16::from_be_bytes([b[4], b[5]]) as usize;
+    let an = u16::from_be_bytes([b[6], b[7]]) as usize;
+    let mut i = 12;
+    let skip_name = |mut p: usize| -> Option<usize> {
+        for _ in 0..64 {
+            let len = *b.get(p)? as usize;
+            if len == 0 {
+                return Some(p + 1);
+            }
+            if len >= 0xc0 {
+                return (p + 2 <= n).then_some(p + 2);
+            }
+            p = p.checked_add(1 + len)?;
+        }
+        None
+    };
+    for _ in 0..qd {
+        i = skip_name(i)?.checked_add(4)?;
+    }
+    for _ in 0..an {
+        i = skip_name(i)?;
+        if i + 10 > n {
+            return None;
+        }
+        let ty = u16::from_be_bytes([b[i], b[i + 1]]);
+        let cl = u16::from_be_bytes([b[i + 2], b[i + 3]]);
+        let rd = u16::from_be_bytes([b[i + 8], b[i + 9]]) as usize;
+        i += 10;
+        if i + rd > n {
+            return None;
+        }
+        if ty == 1 && cl == 1 && rd == 4 {
+            return Some(IpAddr::V4(Ipv4Addr::new(b[i], b[i + 1], b[i + 2], b[i + 3])));
+        }
+        i += rd;
+    }
+    None
+}
 /// Read link speed (Mbps) and duplex (full?) from sysfs. Returns (0, false) if unavailable.
 fn link_speed(dev: &str) -> (u32, bool) {
     let spd = fs::read_to_string(format!("/sys/class/net/{dev}/speed"))
@@ -4209,6 +4294,8 @@ pub fn main() -> Result<()> {
             wait: 4,
             idx: 0,
             sock: None,
+            ntp_ips: Vec::new(),
+            ntp_at: None,
         },
         vpn_ep: None,
         vpn_try: None,
