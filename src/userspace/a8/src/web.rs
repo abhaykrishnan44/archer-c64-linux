@@ -13,28 +13,40 @@ use std::time::{Duration, Instant};
 
 const HEAD: usize = 6144;
 const BODY: usize = 65536;
-const FILES: &[(&str, &str, &[u8])] = &[
+const FILES: &[(&str, &str, &[u8], bool, bool)] = &[
     (
         "/",
         "text/html; charset=utf-8",
         include_bytes!("../../www/index.html"),
+        false,
+        false,
     ),
     (
         "/app.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../www/app.js"),
+        include_bytes!(concat!(env!("OUT_DIR"), "/app.js.gz")),
+        true,
+        true,
     ),
     (
         "/app.css",
         "text/css; charset=utf-8",
-        include_bytes!("../../www/app.css"),
+        include_bytes!(concat!(env!("OUT_DIR"), "/app.css.gz")),
+        true,
+        true,
     ),
     (
         "/icon.svg",
         "image/svg+xml",
         include_bytes!("../../www/icon.svg"),
+        false,
+        true,
     ),
 ];
+const VER: &str = match option_env!("A8_VERSION") {
+    Some(v) => v,
+    None => "dev",
+};
 
 /// Ask the core process. Reply: status, new session token ("-" none, "!" log out), JSON body, maybe a file.
 pub fn ask(
@@ -133,6 +145,7 @@ pub struct Req<'a> {
     pub host: &'a str,
     pub cookie: &'a str,
     pub origin: Option<&'a str>,
+    pub inm: &'a str,
     pub ours: bool,
     pub len: usize,
     pub close: bool,
@@ -165,6 +178,7 @@ pub fn parse(head: &[u8]) -> std::result::Result<Req<'_>, (u16, &'static str)> {
         host: "",
         cookie: "",
         origin: None,
+        inm: "",
         ours: false,
         len: 0,
         close: v == "HTTP/1.0",
@@ -189,6 +203,7 @@ pub fn parse(head: &[u8]) -> std::result::Result<Req<'_>, (u16, &'static str)> {
                 }
             }
             "origin" => r.origin = Some(v),
+            "if-none-match" => r.inm = v,
             "x-a8" => r.ours = v == "1",
             "content-length" => {
                 lens += 1;
@@ -271,6 +286,7 @@ impl Conn {
         let why = match code {
             200 => "OK",
             302 => "Found",
+            304 => "Not Modified",
             400 => "Bad Request",
             401 => "Unauthorized",
             403 => "Forbidden",
@@ -286,7 +302,12 @@ impl Conn {
         } else {
             ""
         }; // browsers ignore it on plain http
-        self.out = format!("HTTP/1.1 {code} {why}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\n{coop}Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'\r\n{extra}{}\r\n", body.len(), if close { "Connection: close\r\n" } else { "" }).into_bytes();
+        let cc = if code == 304 || extra.contains("Cache-Control:") {
+            ""
+        } else {
+            "Cache-Control: no-store\r\n"
+        };
+        self.out = format!("HTTP/1.1 {code} {why}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\n{cc}X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\n{coop}Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'\r\n{extra}{}\r\n", body.len(), if close { "Connection: close\r\n" } else { "" }).into_bytes();
         (self.off, self.foff, self.close, self.file) = (0, 0, close, &[]);
         match body {
             Cow::Borrowed(b) => self.file = b,
@@ -503,8 +524,26 @@ impl Conn {
                 }
             } else if r.post {
                 self.err(404, "not found")
-            } else if let Some((_, ct, b)) = FILES.iter().find(|f| f.0 == r.path) {
-                self.reply(200, ct, "", Cow::Borrowed(b), r.close)
+            } else if let Some((_, ct, b, is_gz, cacheable)) = FILES.iter().find(|f| f.0 == r.path) {
+                let etag = format!("\"{VER}\"");
+                if *cacheable && r.inm.contains(&etag) {
+                    self.reply(
+                        304,
+                        ct,
+                        &format!("ETag: {etag}\r\nCache-Control: public, no-cache\r\n"),
+                        Cow::Borrowed(b""),
+                        r.close,
+                    );
+                } else {
+                    let mut extra = String::new();
+                    if *cacheable {
+                        extra.push_str(&format!("ETag: {etag}\r\nCache-Control: public, no-cache\r\n"));
+                    }
+                    if *is_gz {
+                        extra.push_str("Content-Encoding: gzip\r\n");
+                    }
+                    self.reply(200, ct, &extra, Cow::Borrowed(b), r.close);
+                }
             } else {
                 self.err(404, "not found")
             }
