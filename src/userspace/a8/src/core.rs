@@ -768,18 +768,47 @@ impl Core {
             && (self.ap_mode() || run(self, "dnsmasq"))
             && self.wifi != "starting";
         let good = self.carrier && self.online();
-        self.lamp(0, if ready { 1 } else { 3 });
-        self.lamp(1, w2);
-        self.lamp(2, w5);
-        self.lamp(3, lan as u8);
-        // never both: the one that goes out goes first
-        let other = self.carrier && !good;
-        if good {
+        let all_on = self.c.on("led.on");
+        let ov = |key: &str, auto_mode: u8| -> u8 {
+            if !all_on {
+                return 0;
+            }
+            match self.c.get(key) {
+                "on" => 1,
+                "off" => 0,
+                _ => auto_mode,
+            }
+        };
+        let (m0, m1, m2, m3) = (
+            ov("led.power", if ready { 1 } else { 3 }),
+            ov("led.wlan2g", w2),
+            ov("led.wlan5g", w5),
+            ov("led.lan", lan as u8),
+        );
+        let wan_mode = if !all_on {
+            "off"
+        } else {
+            self.c.get("led.wan")
+        };
+        let (m4, m5) = match wan_mode {
+            "off" => (0, 0),
+            "on" => (1, 0),
+            _ => {
+                let other = self.carrier && !good;
+                if good { (1, 0) } else { (0, other as u8) }
+            }
+        };
+        self.lamp(0, m0);
+        self.lamp(1, m1);
+        self.lamp(2, m2);
+        self.lamp(3, m3);
+        // WAN LED pair: turn off the inactive color first
+        if m4 == 1 {
             self.lamp(5, 0);
-            self.lamp(4, 1)
+            self.lamp(4, 1);
         } else {
             self.lamp(4, 0);
-            self.lamp(5, other as u8)
+            self.lamp(5, m5);
         }
     }
     /// Does the internet work, not just the connection to the next router? A public time server is asked once a minute;
@@ -2004,6 +2033,9 @@ impl Core {
         }
         if ch("vpn.") {
             self.vpn_try = None
+        }
+        if ch("led.") {
+            self.lights();
         }
         if ch("wifi.country") && !self.radios.is_empty() {
             let _ = crate::radio::set_country(self.c.get("wifi.country"));

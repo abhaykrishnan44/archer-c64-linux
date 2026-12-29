@@ -327,6 +327,28 @@ const pages = {
       form('Administrator password', [field('user', 'Username', 'text', { value: hello.user, max: 32, auto: 'username' }), field('old', 'Current password', 'pass', { value: '', auto: 'current-password' }), field('password', 'New password', 'pass', { value: '', auto: 'new-password', help: 'Minimum 10 characters.' })], async (v, f) => { await api('passwd', v); hello.user = v.user || hello.user; f.reset(); f.elements.user.value = hello.user; note('Login credentials updated.'); }, 'Update login'));
   }],
 
+  leds: ['LEDs', () => {
+    const opt = [['auto', 'Auto (status)'], ['on', 'Always ON'], ['off', 'Always OFF']];
+    put(h('h1', {}, 'Front-Panel LEDs'),
+      settings('LED Configuration', [
+        field('led.on', 'Enable front-panel LEDs (uncheck for night / stealth mode)', 'check'),
+        h('div', { class: 'form-g' },
+          field('led.power', 'Power (green)', opt),
+          field('led.wlan2g', '2.4 GHz Wi-Fi (green)', opt),
+          field('led.wlan5g', '5 GHz Wi-Fi (green)', opt),
+          field('led.lan', 'LAN (green)', opt),
+          field('led.wan', 'WAN / Internet (green / orange)', opt))
+      ], 'LED settings applied.'),
+      card('Verified Archer C64 v1.0 LED Mapping',
+        h('table', { class: 'kv' },
+          h('tr', {}, h('th', {}, 'green:power'), h('td', {}, 'Power (green)')),
+          h('tr', {}, h('th', {}, 'green:wlan2g'), h('td', {}, '2.4 GHz (green)')),
+          h('tr', {}, h('th', {}, 'green:wlan5g'), h('td', {}, '5 GHz (green)')),
+          h('tr', {}, h('th', {}, 'green:lan'), h('td', {}, 'LAN (green)')),
+          h('tr', {}, h('th', {}, 'green:wan'), h('td', {}, 'WAN / Internet (green)')),
+          h('tr', {}, h('th', {}, 'orange:wan'), h('td', {}, 'WAN / Internet (orange)')))));
+  }],
+
   fwup: ['Backup / Flash Firmware', async () => {
     const up = h('div', {});
     put(h('h1', {}, 'Backup & Firmware Upgrade'),
@@ -599,7 +621,7 @@ const pages = {
 // --- OpenWrt LuCI top-bar menu tree -----------------------------------------------------------
 const MENUS = [
   ['Status', ['home', 'dev', 'usteer', 'log', 'diag']],
-  ['System', ['sys', 'fwup', 'ssh', 'pwr']],
+  ['System', ['sys', 'leds', 'fwup', 'ssh', 'pwr']],
   ['Services', ['dns', 'ddns', 'vpn']],
   ['Network', ['prof', 'net', 'wifi', 'roam', 'fw']],
 ];
