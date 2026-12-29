@@ -85,6 +85,21 @@ const spark = pts => {
       line(0, 'rx'), line(1, 'tx')),
     h('div', { class: 'spark-leg' }, h('span', { class: 'rx' }, 'RX ↓'), h('span', { class: 'tx' }, 'TX ↑'), h('span', { class: 'soft' }, 'peak ' + size(max) + '/s')));
 };
+const cpuSpark = pts => {
+  const W = 280, H = 56;
+  const max = Math.max(10, ...pts), avg = pts.length ? Math.round(pts.reduce((a, b) => a + b, 0) / pts.length) : 0;
+  const pk = pts.length ? Math.max(...pts) : 0;
+  const line = pts.length < 2 ? null : svg('polyline', {
+    class: 'sp tx',
+    points: pts.map((p, x) => `${(x * W / (Math.max(1, pts.length - 1))).toFixed(1)},${(H - 4 - (p / max) * (H - 8)).toFixed(1)}`).join(' ')
+  });
+  return h('div', { class: 'spark-wrap' },
+    svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'spark', preserveAspectRatio: 'none', role: 'img', 'aria-label': 'CPU usage last 10 minutes' },
+      svg('line', { x1: 0, y1: H / 2, x2: W, y2: H / 2, class: 'sp-grid' }),
+      svg('line', { x1: 0, y1: H - 4, x2: W, y2: H - 4, class: 'sp-grid' }),
+      line),
+    h('div', { class: 'spark-leg' }, h('span', { class: 'tx' }, 'CPU (10m)'), h('span', { class: 'soft' }, 'avg ' + avg + '% · peak ' + pk + '%')));
+};
 const parts = () => ({
   pppoe: h('div', {}, field('wan.user', 'PPPoE username', 'text', { max: 128 }), field('wan.pass', 'PPPoE password', 'pass', { max: 128 })),
   static: h('div', {}, field('wan.ip', 'IPv4 address (CIDR)', 'text', { hint: '203.0.113.10/24' }), field('wan.gw', 'Default gateway', 'text'), field('wan.dns1', 'Primary DNS', 'text'), field('wan.dns2', 'Secondary DNS', 'text')),
@@ -209,6 +224,7 @@ const pages = {
             h('tr', {}, h('th', {}, 'Status'), h('td', { class: 'badges' }, badge('idle', modeLbl), badge(st.firewall ? 'ok' : 'bad', st.firewall ? 'Firewall OK' : 'Firewall Off'), badge(st.saved ? 'ok' : 'bad', st.saved ? 'Flash RW' : 'Flash RO'))))),
           card('Memory & Services',
             bar('CPU Usage', st.cpu || 0, 100, '%', (st.cpu ?? 0) + '%'),
+            st.cpu_hist && st.cpu_hist.length > 0 && cpuSpark(st.cpu_hist),
             bar('Memory Used', memUsed, memTotal, 'MB', memUsed + ' / ' + memTotal + ' MB (' + (memTotal ? Math.round(memUsed * 100 / memTotal) : 0) + '%)'),
             st.zram && bar('ZRam Swap', Math.round(st.zram.used_kb / 1024), Math.max(1, Math.round(st.zram.disk_kb / 1024)), 'MB', st.zram.used_kb + ' kB / ' + Math.round(st.zram.disk_kb / 1024) + ' MB'),
             bar('Active Connections', st.conns || 0, Math.max(256, st.conns || 0), '', '' + (st.conns || 0) + ' tracked'),
@@ -239,8 +255,8 @@ const pages = {
               h('tr', {}, h('th', {}, 'Connected'), h('td', {}, on && w.up ? ago(w.up) : '–'))),
             h('div', {},
               h('div', { class: 'rates' },
-                h('div', {}, h('span', { class: 'soft' }, 'Download'), h('b', { class: 'mono rx' }, rate ? size(rate[0]) + '/s' : '–'), h('span', { class: 'help' }, 'Total ' + size(w.rx))),
-                h('div', {}, h('span', { class: 'soft' }, 'Upload'), h('b', { class: 'mono tx' }, rate ? size(rate[1]) + '/s' : '–'), h('span', { class: 'help' }, 'Total ' + size(w.tx)))),
+                h('div', {}, h('span', { class: 'soft' }, st.mode == 'ap' ? 'Bridge RX' : 'Download'), h('b', { class: 'mono rx' }, rate ? size(rate[0]) + '/s' : '–'), h('span', { class: 'help' }, 'Total ' + size(w.rx))),
+                h('div', {}, h('span', { class: 'soft' }, st.mode == 'ap' ? 'Bridge TX' : 'Upload'), h('b', { class: 'mono tx' }, rate ? size(rate[1]) + '/s' : '–'), h('span', { class: 'help' }, 'Total ' + size(w.tx)))),
               spark(hist))),
           portStrip),
         card(h('span', { class: 'card-h' }, 'Wireless', h('span', { class: 'badges' }, badge('idle', 'Country: ' + country), cfg['wifi.roam'] == '1' && feat().roam && badge('ok', '802.11r/k/v: ' + (cfg['wifi.md'] || 'abcd')))),

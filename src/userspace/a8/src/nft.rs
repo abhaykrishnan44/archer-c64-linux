@@ -455,6 +455,9 @@ fn build(f: &Fw, offload: bool) -> Vec<Msg> {
                     m.be32(1, 1).be32(2, 2).be32(3, 1);
                 }),
         );
+        // Hairpin support when target is also on br-lan (e.g. same subnet alias)
+        b.rule("fwd", r().iif(f.lan).oif(f.lan).dnatted().ok());
+        b.rule("post", r().v4().iif(f.lan).oif(f.lan).dnatted().masq());
     }
     if !f.ap && (f.force_dns || !f.open) {
         for p in [UDP, TCP] {

@@ -236,6 +236,8 @@ struct Core {
     pipe: Option<std::io::PipeWriter>,
     clock: Clock,
     cpu: (Option<(u64, u64)>, u8),
+    cpu_hist: VecDeque<u8>,
+    cpu_at: Instant,
     vpn_ep: Option<SocketAddr>,
     vpn_try: Option<Instant>,
     proven: bool,
@@ -2885,6 +2887,28 @@ impl Core {
         }
         arr.end()
     }
+    fn sample_cpu(&mut self) {
+        if self.cpu.0.is_some() && self.cpu_at.elapsed() < Duration::from_secs(10) {
+            return;
+        }
+        self.cpu_at = Instant::now();
+        let Some((tot, idle)) = read_cpu_stat() else {
+            return;
+        };
+        if let Some((pt, pi)) = self.cpu.0 {
+            let dt = tot.saturating_sub(pt);
+            if dt > 0 {
+                let di = idle.saturating_sub(pi);
+                let pct = (dt.saturating_sub(di).saturating_mul(100) / dt).min(100) as u8;
+                self.cpu.1 = pct;
+                if self.cpu_hist.len() >= 60 {
+                    self.cpu_hist.pop_front();
+                }
+                self.cpu_hist.push_back(pct);
+            }
+        }
+        self.cpu.0 = Some((tot, idle));
+    }
     fn status(&mut self) -> String {
         let links = self.net.links();
         let wan = self.wan().to_string();
@@ -2910,6 +2934,20 @@ impl Core {
             .b("saved", self.store.persistent())
             .b("firewall", !self.fw_error);
         let mut w = Obj::new();
+        let (rx_tot, tx_tot) = if self.ap_mode() {
+            // In Dumb AP mode br-lan only counts CPU-bound frames; sum physical switch & Wi-Fi ports.
+            links
+                .iter()
+                .filter(|x| {
+                    x.name == self.phys
+                        || self.ports.iter().any(|p| p == &x.name)
+                        || x.name.starts_with("wlan")
+                })
+                .fold((0u64, 0u64), |(r, t), x| (r + x.rx, t + x.tx))
+        } else {
+            let wl = l(&wan);
+            (wl.rx, wl.tx)
+        };
         w.b(
             "cable",
             if self.up() {
@@ -2930,8 +2968,8 @@ impl Core {
         .s("gw", &self.v4.gw.map_or(String::new(), |a| a.to_string()))
         .b("clash", self.v4.clash)
         .n("up", up(self.v4.up))
-        .n("rx", l(&wan).rx)
-        .n("tx", l(&wan).tx)
+        .n("rx", rx_tot)
+        .n("tx", tx_tot)
         .s(
             "ip6",
             &self
@@ -2991,17 +3029,12 @@ impl Core {
             d.item(&q.end());
         }
         o.raw("ports", &d.end());
-        if let Some((tot, idle)) = read_cpu_stat() {
-            if let Some((pt, pi)) = self.cpu.0 {
-                let dt = tot.saturating_sub(pt);
-                if dt > 0 {
-                    let di = idle.saturating_sub(pi);
-                    self.cpu.1 = (dt.saturating_sub(di).saturating_mul(100) / dt).min(100) as u8;
-                }
-            }
-            self.cpu.0 = Some((tot, idle));
-        }
         o.n("cpu", self.cpu.1 as u64);
+        let mut ch = Obj::arr();
+        for &v in &self.cpu_hist {
+            ch.item(&v.to_string());
+        }
+        o.raw("cpu_hist", &ch.end());
         let m = fs::read_to_string("/proc/meminfo").unwrap_or_default();
         let g = |k: &str| {
             m.lines()
@@ -4135,6 +4168,8 @@ pub fn main() -> Result<()> {
         fence: None,
         log: VecDeque::new(),
         cpu: (None, 0),
+        cpu_hist: VecDeque::with_capacity(60),
+        cpu_at: t0,
         log_size: 0,
         pipe: Some(wr),
         clock: Clock {
@@ -4317,6 +4352,7 @@ pub fn main() -> Result<()> {
             k.feed();
             k.tick();
             k.lonely();
+            k.sample_cpu();
         }
     }
 }
