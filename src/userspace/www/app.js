@@ -13,6 +13,8 @@ const h = (tag, a, ...kids) => {
   return e;
 };
 const put = (...kids) => $('main').replaceChildren(...kids.flat(9).filter(Boolean));
+const NSVG = 'http://www.w3.org/2000/svg';
+const svg = (tag, a, ...kids) => { const e = document.createElementNS(NSVG, tag); for (const k in a || {}) e.setAttribute(k, a[k]); e.append(...kids.filter(Boolean)); return e; };
 let noteT;
 const note = t => { $('note').textContent = t; clearTimeout(noteT); noteT = setTimeout(() => $('note').textContent = '', 6000); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -88,25 +90,135 @@ function tunnel(text, host) {
 }
 
 // --- pages ------------------------------------------------------------------------------------
-let last, timer;
+let last, timer, hist = [], devs = [];
+const sigPct = s => { const n = parseInt(s, 10); return Number.isNaN(n) ? 0 : Math.max(5, Math.min(100, Math.round((n + 95) * 1.8))); };
+const badge = (cls, txt) => h('span', { class: 'badge ' + cls }, txt);
+const bar = (label, used, total, unit, noteTxt) => {
+  const pct = total > 0 ? Math.max(0, Math.min(100, Math.round(used * 100 / total))) : 0;
+  const cls = pct >= 90 ? 'crit' : pct >= 75 ? 'warn' : '';
+  return h('div', { class: 'meter' },
+    h('div', { class: 'meter-h' }, h('span', {}, label), h('span', { class: 'mono' }, noteTxt || (used + ' / ' + total + (unit ? ' ' + unit : '') + ' (' + pct + '%)'))),
+    h('progress', { class: 'pbar ' + cls, value: '' + pct, max: '100', 'aria-label': label }));
+};
+const spark = pts => {
+  const W = 280, H = 64, max = Math.max(1024, ...pts.flat());
+  const line = (i, cls) => pts.length < 2 ? null : svg('polyline', {
+    class: 'sp ' + cls,
+    points: pts.map((p, x) => `${(x * W / (Math.max(1, pts.length - 1))).toFixed(1)},${(H - 4 - (p[i] / max) * (H - 8)).toFixed(1)}`).join(' ')
+  });
+  return h('div', { class: 'spark-wrap' },
+    svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'spark', preserveAspectRatio: 'none', role: 'img', 'aria-label': 'Live download and upload rate' },
+      svg('line', { x1: 0, y1: H / 2, x2: W, y2: H / 2, class: 'sp-grid' }),
+      svg('line', { x1: 0, y1: H - 4, x2: W, y2: H - 4, class: 'sp-grid' }),
+      line(0, 'rx'), line(1, 'tx')),
+    h('div', { class: 'spark-leg' }, h('span', { class: 'rx' }, 'RX ↓'), h('span', { class: 'tx' }, 'TX ↑'), h('span', { class: 'soft' }, 'peak ' + size(max) + '/s')));
+};
 const pages = {
-  home: ['Home', async () => {
-    const box = h('div', {});
-    put(h('h1', {}, 'Home'), box);
+  home: ['Status', async () => {
+    const box = h('div', { class: 'dash' });
+    put(h('div', { class: 'page-h' }, h('h1', {}, 'Status Overview'), h('span', { class: 'help', id: 'dash-ts' }, '')), box);
+    let tick = 0;
     const draw = async () => {
       st = await api('status');
-      const w = st.wan, t = Date.now(), r = last && t > last.t ? [w.rx - last.rx, w.tx - last.tx].map(d => Math.max(0, d) * 8000 / (t - last.t)) : null;
+      if (tick++ % 2 == 0) devs = await api('devices').catch(() => devs);
+      const w = st.wan, t = Date.now();
+      let rate = null;
+      if (last && t > last.t && t - last.t < 30000) {
+        rate = [Math.max(0, w.rx - last.rx) * 1000 / (t - last.t), Math.max(0, w.tx - last.tx) * 1000 / (t - last.t)];
+        hist.push(rate);
+        if (hist.length > 30) hist.shift();
+      }
       last = { t, rx: w.rx, tx: w.tx };
       const on = w.cable && (w.ip || w.ip6), u = w.wifi;
+      const memTotal = Math.round(st.mem / 1024), memFree = Math.round(st.free / 1024), memUsed = Math.max(0, memTotal - memFree);
+      const wanState = on && st.online ? ['ok', 'Online'] : on ? ['warn', 'No Internet'] : u ? (u.on ? ['warn', 'Waiting for IP'] : ['bad', 'Disconnected']) : w.cable ? ['warn', 'Connecting'] : ['bad', 'No Cable'];
+      const country = cfg['wifi.country'] || 'US';
+      const dnsBlockedPct = st.dns && st.dns.total > 0 ? (st.dns.blocked * 100 / st.dns.total).toFixed(1) : '0.0';
+      const portStrip = h('div', { class: 'ports' },
+        h('div', { class: 'port ' + (w.cable ? 'up' : 'dn') }, h('b', {}, u ? 'UPLINK' : 'WAN'), h('span', {}, w.cable ? (u ? (u.signal ? u.signal + ' dBm' : 'Linked') : 'Up') : 'Down')),
+        ...(st.ports || []).map(p => h('div', { class: 'port ' + (p.up ? 'up' : 'dn') }, h('b', {}, p.name.toUpperCase()), h('span', {}, p.up ? 'Up' : 'Down'))));
+      const devFind = (k, m) => list(k).find(x => x[1].split('|')[0].toLowerCase() == m);
+      const sorted = [...devs].sort((a, b) => b.on - a.on || (a.name || a.ip).localeCompare(b.name || b.ip));
+      const onlineCount = sorted.filter(x => x.on).length;
+      const devTable = sorted.length ? h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Hostname'), h('th', {}, 'IPv4'), h('th', {}, 'MAC'), h('th', {}, 'Signal / Flags'), h('th', {}, 'Status'))),
+        h('tbody', {}, sorted.map(x => {
+          const n = devFind('dev', x.mac), nm = n ? n[1].split('|')[1] : x.name || 'Unnamed';
+          const blocked = n && n[1].split('|')[2] == '1';
+          const flags = [x.guest && 'guest', x.signal && x.signal + ' dBm', blocked && 'blocked'].filter(Boolean).join(', ') || '–';
+          return h('tr', {},
+            h('td', {}, h('b', {}, nm)),
+            h('td', { class: 'mono' }, x.ip || x.ip6 || '–'),
+            h('td', { class: 'mono soft' }, x.mac),
+            h('td', { class: 'soft' }, flags),
+            h('td', {}, badge(x.on ? 'ok' : 'idle', x.on ? 'Online' : 'Idle')));
+        })))) : h('p', { class: 'help' }, 'No devices seen yet.');
+      const vpnItems = [];
+      if (st.wg) vpnItems.push(['WireGuard Server', st.wg.filter(p => p.ago && p.ago < 200).length + ' / ' + st.wg.length + ' peers active']);
+      if (st.vpn && st.vpn[0]) { const v = st.vpn[0]; vpnItems.push(['VPN Client', v.ago && v.ago < 200 ? 'Connected (' + v.from + ')' : 'No handshake yet']); }
+      if (st.mgmt && st.mgmt[0]) { const m = st.mgmt[0]; vpnItems.push(['Remote Mgmt', m.ago && m.ago < 200 ? 'Connected' : 'No handshake yet']); }
+      const ts = $('dash-ts'); if (ts) ts.textContent = 'Updated ' + new Date().toLocaleTimeString();
       box.replaceChildren(...[
         !st.firewall && h('p', { class: 'msg bad', role: 'alert' }, 'The firewall could not be loaded, so internet sharing is off. See the log on the System page.'),
-        !st.saved && h('p', { class: 'msg bad' }, 'Settings cannot be saved on this router right now. They will be lost at the next restart.'),
+        !st.saved && h('p', { class: 'msg bad', role: 'alert' }, 'Settings cannot be saved on this router right now. They will be lost at the next restart.'),
         w.clash && h('div', { class: 'msg' }, h('p', {}, (u ? 'The Wi-Fi network that brings the internet' : 'Your modem') + ' uses the same address range as your home network, so the connection cannot work yet.'), h('button', { onclick: moveLan }, 'Move the home network to 192.168.10.1')),
-        card('Internet', h('p', { class: 'big ' + (on && st.online ? 'good' : 'err') }, on ? st.online ? 'Connected' : 'Connected, but nothing on the internet answers yet' : u ? (u.on ? 'Joined the Wi-Fi network, waiting for an address' : 'Not connected: ' + u.why) : w.cable ? 'Not connected' : 'No cable in the internet port'),
-          dl({ 'Comes from': u ? 'Wi-Fi network ' + u.ssid + (u.on ? ', channel ' + u.chan + (u.signal ? ', ' + u.signal + ' dBm' : '') : '') : '', Address: w.ip, 'IPv6 address': w.ip6, 'IPv6 network': w.net6, 'Connected for': on && w.up ? ago(w.up) : '', Now: r && on ? 'down ' + size(r[0] / 8) + '/s, up ' + size(r[1] / 8) + '/s' : '', 'Since restart': 'down ' + size(w.rx) + ', up ' + size(w.tx) })),
-        st.dns && card('Name lookup', dl({ Encrypted: st.dns.tls ? 'yes, connected' : cfg['dns.mode'] == 'isp' ? 'no, your provider answers' : 'yes, connects when needed', Lookups: st.dns.total, Blocked: cfg['dns.block'] == '1' ? st.dns.blocked + ' (' + st.dns.names.toLocaleString() + ' names on the list)' : '' })),
-        card('Wi-Fi', wifiState(), dl(Object.fromEntries(st.radios.map(x => [x.five ? '5 GHz' : '2.4 GHz', u && u.band == (x.five ? '5' : '2') ? 'brings the internet, no network of its own' : x.on ? 'on, ' + (x.five && cfg['wifi.ssid5'] || cfg['wifi.ssid']) : cfg[x.five ? 'wifi.on5' : 'wifi.on2'] == '1' ? 'not running' + (x.why ? ': ' + x.why : '') : 'switched off'])))),
-        card('Router', dl({ 'Running for': ago(st.uptime), 'Free memory': Math.round(st.free / 1024) + ' of ' + Math.round(st.mem / 1024) + ' MB', Connections: st.conns, Clock: st.synced ? new Date(st.time * 1000).toLocaleString() : 'waiting for the internet', Firmware: st.version })),
+        wifiState(),
+        h('div', { class: 'grid2' },
+          card('System', h('table', { class: 'kv' },
+            h('tr', {}, h('th', {}, 'Hostname'), h('td', {}, cfg['sys.name'] || 'Router')),
+            h('tr', {}, h('th', {}, 'Firmware'), h('td', { class: 'mono' }, st.version)),
+            h('tr', {}, h('th', {}, 'Local Time'), h('td', {}, st.synced ? new Date(st.time * 1000).toLocaleString() : 'Waiting for sync')),
+            h('tr', {}, h('th', {}, 'Uptime'), h('td', {}, ago(st.uptime))),
+            h('tr', {}, h('th', {}, 'Load Average'), h('td', { class: 'mono' }, st.load || '–')),
+            h('tr', {}, h('th', {}, 'Health'), h('td', { class: 'badges' }, badge(st.firewall ? 'ok' : 'bad', st.firewall ? 'Firewall OK' : 'Firewall Off'), badge(st.saved ? 'ok' : 'bad', st.saved ? 'Flash RW' : 'Flash RO'))))),
+          card('Memory & Services',
+            bar('Memory Used', memUsed, memTotal, 'MB', memUsed + ' / ' + memTotal + ' MB (' + (memTotal ? Math.round(memUsed * 100 / memTotal) : 0) + '%)'),
+            bar('Active Connections', st.conns || 0, Math.max(256, st.conns || 0), '', '' + (st.conns || 0) + ' tracked'),
+            st.dns && h('div', { class: 'subkv' },
+              h('div', { class: 'kv-row' }, h('span', {}, 'DNS Encryption'), badge(st.dns.tls ? 'ok' : cfg['dns.mode'] == 'isp' ? 'warn' : 'idle', st.dns.tls ? 'TLS Active' : cfg['dns.mode'] == 'isp' ? 'Plain ISP' : 'On demand')),
+              h('div', { class: 'kv-row' }, h('span', {}, 'Queries / Blocked'), h('span', { class: 'mono' }, st.dns.total + ' / ' + (cfg['dns.block'] == '1' ? st.dns.blocked + ' (' + dnsBlockedPct + '%)' : 'off'))),
+              cfg['dns.block'] == '1' && h('div', { class: 'kv-row' }, h('span', {}, 'Blocklist Size'), h('span', { class: 'mono' }, st.dns.names.toLocaleString() + ' domains'))),
+            vpnItems.length > 0 && h('div', { class: 'subkv' }, vpnItems.map(([k, v]) => h('div', { class: 'kv-row' }, h('span', {}, k), h('span', { class: 'mono' }, v)))))),
+        card(h('span', { class: 'card-h' }, 'Network & Interfaces', badge(wanState[0], wanState[1])),
+          h('div', { class: 'grid2 inner-g' },
+            h('table', { class: 'kv' },
+              h('tr', {}, h('th', {}, 'Source'), h('td', {}, u ? 'Wi-Fi: ' + u.ssid : 'Ethernet (' + (w.proto || 'dhcp') + ')')),
+              h('tr', {}, h('th', {}, 'IPv4 Address'), h('td', { class: 'mono' }, w.ip || '–')),
+              h('tr', {}, h('th', {}, 'Gateway'), h('td', { class: 'mono' }, w.gw || '–')),
+              h('tr', {}, h('th', {}, 'DNS'), h('td', { class: 'mono' }, (w.dns && w.dns.length) ? w.dns.join(', ') : '–')),
+              w.ip6 && h('tr', {}, h('th', {}, 'IPv6'), h('td', { class: 'mono' }, w.ip6 + (w.net6 ? ' (' + w.net6 + ')' : ''))),
+              h('tr', {}, h('th', {}, 'Connected'), h('td', {}, on && w.up ? ago(w.up) : '–'))),
+            h('div', {},
+              h('div', { class: 'rates' },
+                h('div', {}, h('span', { class: 'soft' }, 'Download'), h('b', { class: 'mono rx' }, rate ? size(rate[0]) + '/s' : '–'), h('span', { class: 'help' }, 'Total ' + size(w.rx))),
+                h('div', {}, h('span', { class: 'soft' }, 'Upload'), h('b', { class: 'mono tx' }, rate ? size(rate[1]) + '/s' : '–'), h('span', { class: 'help' }, 'Total ' + size(w.tx)))),
+              spark(hist))),
+          portStrip),
+        card(h('span', { class: 'card-h' }, 'Wireless', badge('idle', 'Country: ' + country)),
+          h('div', { class: 'wlist' },
+            u && h('div', { class: 'wrow' },
+              h('div', { class: 'whead' }, h('b', {}, (u.band == '5' ? '5 GHz' : '2.4 GHz') + ' Uplink (STA)'), badge(u.on ? 'ok' : 'bad', u.on ? 'Connected' : 'Down')),
+              h('div', { class: 'wmeta' },
+                h('span', {}, 'SSID: ', h('b', {}, u.ssid)),
+                u.on && h('span', {}, 'Channel: ', h('b', { class: 'mono' }, u.chan)),
+                u.link && h('span', {}, 'Rate: ', h('b', { class: 'mono' }, u.link)),
+                !u.on && u.why && h('span', { class: 'err' }, u.why)),
+              u.on && u.signal && bar('Signal Strength', sigPct(u.signal), 100, '', u.signal + ' dBm')),
+            st.radios.map(x => {
+              const isUp = u && u.band == (x.five ? '5' : '2');
+              const band = x.five ? '5 GHz' : '2.4 GHz';
+              const ssid = x.five && cfg['wifi.ssid5'] || cfg['wifi.ssid'] || '–';
+              const ch = cfg[x.five ? 'wifi.chan5' : 'wifi.chan2'];
+              const width = cfg[x.five ? 'wifi.width5' : 'wifi.width2'];
+              const enabled = cfg[x.five ? 'wifi.on5' : 'wifi.on2'] == '1';
+              const b = isUp ? ['ok', 'STA Uplink'] : x.on ? ['ok', 'AP Active'] : enabled ? ['warn', 'Stopped'] : ['idle', 'Disabled'];
+              return h('div', { class: 'wrow' },
+                h('div', { class: 'whead' }, h('b', {}, band + ' (' + x.dev + ')'), badge(b[0], b[1])),
+                h('div', { class: 'wmeta' },
+                  isUp ? h('span', { class: 'soft' }, 'Dedicated to repeater uplink (AP disabled on this band).')
+                    : [h('span', {}, 'SSID: ', h('b', {}, ssid)), h('span', {}, 'Channel: ', h('b', { class: 'mono' }, ch && ch != '0' ? ch : 'Auto')), width && h('span', {}, 'Width: ', h('b', { class: 'mono' }, width + ' MHz')), !x.on && enabled && x.why && h('span', { class: 'err' }, x.why)]));
+            }))),
+        card(h('span', { class: 'card-h' }, 'Associated Devices & Leases (' + onlineCount + ' online / ' + sorted.length + ' total)', h('a', { href: '#dev', class: 'small-link' }, 'Manage →')), devTable),
       ].filter(Boolean));
     };
     await draw(); timer = setInterval(() => draw().catch(() => {}), 5000);
@@ -127,8 +239,8 @@ const pages = {
     const sec = [['mixed', 'WPA2 and WPA3 (recommended)'], ['wpa3', 'WPA3 only (newer devices)'], ['wpa2', 'WPA2 only (very old devices)']];
     put(h('h1', {}, 'Wi-Fi'), wifiState(),
       settings('Your Wi-Fi', [field('wifi.ssid', 'Name', 'text', { max: 32 }), field('wifi.key', 'Password', 'pass', { max: 63, help: 'At least 8 characters; longer is safer.' }), field('wifi.sec', 'Security', sec), field('wifi.on2', '2.4 GHz on (longer range)', 'check'), field('wifi.on5', '5 GHz on (faster)', 'check'),
-        h('details', {}, h('summary', {}, 'Advanced'), field('wifi.ssid5', 'Separate name for 5 GHz', 'text', { max: 32, help: 'Empty = same name.' }), field('wifi.chan2', '2.4 GHz channel', [['0', 'Automatic (finds a free one)'], ...[...Array(11)].map((_, i) => ['' + (i + 1), 'Channel ' + (i + 1)])], { help: 'Automatic listens for about 8 seconds when the router starts and when you save it here, then keeps that channel. Channels 1 to 3 can be slow on this router.' }), field('wifi.width2', '2.4 GHz width', [['20', '20 MHz'], ['40', '40 MHz']]),
-          field('wifi.chan5', '5 GHz channel', [['0', 'Automatic (finds a free one)'], ...['36', '40', '44', '48', '149', '153', '157', '161', '165'].map(c => [c, 'Channel ' + c])], { help: 'Radar channels are not offered, this radio may not use them.' }), field('wifi.width5', '5 GHz width', [['80', '80 MHz'], ['40', '40 MHz'], ['20', '20 MHz']]), field('wifi.hide', 'Hide the network name', 'check'), field('wifi.radio', 'Radio on (off = the driver is not started)', 'check'))], 'Saved. Wi-Fi restarts; you may need to reconnect.'),
+        h('details', {}, h('summary', {}, 'Advanced'), field('wifi.country', 'Country', [['US', 'United States (US)'], ['IN', 'India (IN)'], ['DE', 'Germany / EU (DE)'], ['GB', 'United Kingdom (GB)'], ['CA', 'Canada (CA)'], ['AU', 'Australia (AU)'], ['JP', 'Japan (JP)']], { help: 'Sets regulatory rules. Client/repeater uplink can join DFS channels (52–144); your own AP stays on non-DFS channels.' }), field('wifi.ssid5', 'Separate name for 5 GHz', 'text', { max: 32, help: 'Empty = same name.' }), field('wifi.chan2', '2.4 GHz channel', [['0', 'Automatic (finds a free one)'], ...[...Array(11)].map((_, i) => ['' + (i + 1), 'Channel ' + (i + 1)])], { help: 'Automatic listens for about 8 seconds when the router starts and when you save it here, then keeps that channel. Channels 1 to 3 can be slow on this router.' }), field('wifi.width2', '2.4 GHz width', [['20', '20 MHz'], ['40', '40 MHz']]),
+          field('wifi.chan5', '5 GHz channel', [['0', 'Automatic (finds a free one)'], ...['36', '40', '44', '48', '149', '153', '157', '161', '165'].map(c => [c, 'Channel ' + c])], { help: 'Own AP uses non-DFS channels only. Client/repeater uplink also scans DFS channels allowed by the selected country.' }), field('wifi.width5', '5 GHz width', [['80', '80 MHz'], ['40', '40 MHz'], ['20', '20 MHz']]), field('wifi.hide', 'Hide the network name', 'check'), field('wifi.radio', 'Radio on (off = the driver is not started)', 'check'))], 'Saved. Wi-Fi restarts; you may need to reconnect.'),
       settings('Guest network', [h('p', { class: 'help' }, 'Internet only. Guests cannot see your devices, each other or this page.'), field('guest.on', 'On', 'check'), field('guest.ssid', 'Name', 'text', { max: 32 }), field('guest.key', 'Password', 'pass', { max: 63 })]));
   }],
   dev: ['Devices', async () => {
@@ -299,6 +411,6 @@ async function start() {
   if (!hello.setup) setup(); else if (hello.in) enter(); else login();
 }
 $('nav').append(...Object.entries(pages).map(([k, p]) => h('a', { href: '#' + k }, p[0])));
-$('out').onclick = async () => { await api('logout').catch(() => { }); cfg = null; login() };
+$('out').onclick = async () => { await api('logout').catch(() => { }); cfg = null; hist = []; devs = []; login() };
 onhashchange = () => { if (cfg) show() };
 start();

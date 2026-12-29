@@ -7,14 +7,15 @@ set -euo pipefail
 cd "$(dirname "$0")"; R=$PWD; I=${A8_IMAGE:-a8-build}; mkdir -p build/dl build/out build/boot build/diag build/userspace/dl build/rust stock
 KV=6.12.113; KSHA=e09b6727e5c521253f0d41694900b9c38fb7604db7d35238a8197aa9f7de2428
 RUST=1.101.0; RUSTUP=1.29.4; RUSTUP_SHA=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
-in_box(){ docker run --rm --cpus "${CPUS:-3}" --memory 1800m ${NETOFF:+--network none} -u "$(id -u):$(id -g)" -e HOME=/tmp \
+in_box(){ docker run --rm --cpus "${CPUS:-3}" --memory "${MEM:-1800m}" ${NETOFF:+--network none} -u "$(id -u):$(id -g)" -e HOME=/tmp \
 	-e RUSTUP_HOME=/w/build/rust/rustup -e CARGO_HOME=/w/build/rust/cargo -v "$R:/w" -w /w "$I" "$@"; }
+sha_ok(){ if command -v shasum >/dev/null 2>&1; then echo "$1  $2" | shasum -a 256 -c >/dev/null 2>&1; else echo "$1  $2" | sha256sum -c --quiet 2>/dev/null; fi; }
 get(){ # sha256 file url: from there, or from a mirror; the checksum decides
-	[ -f "$2" ] && echo "$1  $2" | sha256sum -c --quiet 2>/dev/null && return
+	[ -f "$2" ] && sha_ok "$1" "$2" && return
 	local u n; n=$(basename "$2")
 	for u in "$3" "https://sources.openwrt.org/$n" "https://sources.buildroot.net/${n%%-[0-9]*}/$n"; do
 		echo "fetching $u"
-		curl -fL --connect-timeout 15 --speed-limit 1000 --speed-time 30 --retry 1 -sS -o "$2.part" "$u" && echo "$1  $2.part" | sha256sum -c --quiet && mv "$2.part" "$2" && return
+		curl -fL --connect-timeout 15 --speed-limit 1000 --speed-time 30 --retry 1 -sS -o "$2.part" "$u" && sha_ok "$1" "$2.part" && mv "$2.part" "$2" && return
 	done
 	echo "could not fetch $n"; return 1; }
 tree(){ # directory [step]: a working tree of the kernel; it gets its name only when it is complete
@@ -30,7 +31,11 @@ sources(){
 	local i; for i in "${p[@]}"; do wait "$i"; done
 	mkdir -p build/userspace/regdb; tar xf build/userspace/dl/wireless-regdb-*.tar.xz -C build/userspace/regdb --strip-components=1; }
 rust(){
-	get $RUSTUP_SHA build/rust/rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP/x86_64-unknown-linux-gnu/rustup-init"; chmod +x build/rust/rustup-init
+	local RARCH=x86_64-unknown-linux-gnu RSHA=$RUSTUP_SHA
+	case "$(in_box uname -m)" in
+		aarch64|arm64) RARCH=aarch64-unknown-linux-gnu; RSHA=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125;;
+	esac
+	get $RSHA build/rust/rustup-init "https://static.rust-lang.org/rustup/archive/$RUSTUP/$RARCH/rustup-init"; chmod +x build/rust/rustup-init
 	in_box build/rust/rustup-init -y -q --no-modify-path --profile minimal --default-toolchain $RUST -c rust-src
 	# the standard library is compiled from source for this chip; these are the crates it needs
 	in_box sh -c 'cargo=/w/build/rust/cargo/bin; RUSTC_BOOTSTRAP=1 PATH=$cargo:$PATH cargo fetch --locked --manifest-path "$($cargo/rustc --print sysroot)/lib/rustlib/src/rust/library/Cargo.toml"'; }

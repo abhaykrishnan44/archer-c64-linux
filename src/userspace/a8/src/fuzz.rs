@@ -250,6 +250,11 @@ fn settings() {
                     } else {
                         (1..12).collect()
                     },
+                    sta_chans: if five {
+                        vec![36, 40, 52, 100, 149, 165]
+                    } else {
+                        (1..12).collect()
+                    },
                 },
                 Some("12345678"),
                 "ab",

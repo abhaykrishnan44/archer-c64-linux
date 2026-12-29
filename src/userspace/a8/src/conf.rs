@@ -117,6 +117,11 @@ pub static DEFS: &[Def] = &[
     d("wifi.ssid5", Opt(&Name), ""),
     s("wifi.key", Str(8, 63)),
     d("wifi.sec", One(&["wpa3", "mixed", "wpa2"]), "mixed"),
+    d(
+        "wifi.country",
+        One(&["US", "IN", "DE", "GB", "CA", "AU", "JP"]),
+        "US",
+    ),
     d("wifi.on2", Bool, "1"),
     d("wifi.on5", Bool, "1"),
     d("wifi.hide", Bool, "0"),

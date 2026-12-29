@@ -4,7 +4,7 @@
 # Stages: src headers musl wolfssl busybox dnsmasq dropbear hostapd supplicant ppp odhcp6c a8 rootfs
 set -euo pipefail
 S=/w/src/userspace; B=/w/build/userspace; DL=$B/dl; SRC=$B/src; O=$B/out; SR=$B/sysroot
-HOST=arm-linux-gnueabi; J=-j3
+HOST=arm-linux-gnueabi; J="${J:--j3}"
 export SOURCE_DATE_EPOCH=1798070400		# 2026-12-24, reproducible
 ARCHF="-march=armv7-a -mtune=cortex-a7 -mthumb -mfloat-abi=soft"
 OPT="$ARCHF -Os -pipe -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident -fmerge-all-constants"

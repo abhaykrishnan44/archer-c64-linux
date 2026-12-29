@@ -456,8 +456,10 @@ pub struct Radio {
     pub auto: Option<u32>,
     /** since when it is being measured */
     pub since: Option<std::time::Instant>,
-    /** channels the kernel allows us to use */
+    /** channels the kernel allows us to use (AP mode: non-DFS only) */
     pub chans: Vec<u32>,
+    /** channels client/uplink mode may join (includes DFS/passive channels) */
+    pub sta_chans: Vec<u32>,
 }
 impl Radio {
     /// The channel to use: the chosen one, or the automatic one, or the first that is allowed.
@@ -509,8 +511,9 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
     }
     let ch = r.channel(c.num(if five { "wifi.chan5" } else { "wifi.chan2" }))?;
     let d = &r.dev;
+    let country = c.get("wifi.country");
     let mut t = format!(
-        "interface={d}\nbridge=br-lan\ndriver=nl80211\nctrl_interface=/run/hostapd\nlogger_syslog=0\nlogger_syslog_level=4\nlogger_stdout=0\ncountry_code={COUNTRY}\nieee80211d=1\nieee80211n=1\nwmm_enabled=1\nmax_num_sta=40\n"
+        "interface={d}\nbridge=br-lan\ndriver=nl80211\nctrl_interface=/run/hostapd\nlogger_syslog=0\nlogger_syslog_level=4\nlogger_stdout=0\ncountry_code={country}\nieee80211d=1\nieee80211n=1\nwmm_enabled=1\nmax_num_sta=40\n"
     );
     if five {
         let w = if ch >= 165 { 20 } else { c.num("wifi.width5") };
@@ -614,8 +617,9 @@ pub fn uplink(c: &Conf, chans: &[u32], mac: &str) -> Spec {
         .map(|n| (if *n > 14 { 5000 } else { 2407 } + n * 5).to_string())
         .collect::<Vec<_>>()
         .join(" ");
+    let country = c.get("wifi.country");
     let t = format!(
-        "# {mac}\nctrl_interface=/run/uplink\ncountry={COUNTRY}\nsae_pwe=2\nnetwork={{\nssid={}\nscan_ssid=1\nproto=RSN\nkey_mgmt=WPA-PSK WPA-PSK-SHA256 SAE\npairwise=CCMP\ngroup=CCMP\nieee80211w=1\npsk=\"{}\"\nscan_freq={mhz}\nfreq_list={mhz}\n}}\n",
+        "# {mac}\nctrl_interface=/run/uplink\ncountry={country}\nsae_pwe=2\nnetwork={{\nssid={}\nscan_ssid=1\nproto=RSN\nkey_mgmt=WPA-PSK WPA-PSK-SHA256 SAE\npairwise=CCMP\ngroup=CCMP\nieee80211w=1\npsk=\"{}\"\nscan_freq={mhz}\nfreq_list={mhz}\n}}\n",
         hexs(c.get("uplink.ssid")),
         c.get("uplink.key")
     );

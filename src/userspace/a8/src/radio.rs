@@ -17,6 +17,8 @@ pub struct Phy {
     pub phy: u32,
     pub two: Vec<u32>,
     pub five: Vec<u32>,
+    /** 5 GHz channels allowed for client/uplink mode (includes DFS/passive) */
+    pub sta_five: Vec<u32>,
 }
 
 struct Nl {
@@ -54,8 +56,13 @@ fn chan(mhz: u32) -> Option<u32> {
         _ => None,
     }
 }
-/// (wiphy, channel) for every channel an access point may use, from one GET_WIPHY answer.
-fn usable(b: &[u8]) -> Vec<(u32, u32)> {
+/// Load /lib/firmware/regulatory.db and apply the selected country immediately.
+pub fn set_country(cc: &str) -> Result<()> {
+    Nl::new()?.country(cc)
+}
+/// (wiphy, channel) for every channel allowed by the regulatory db.
+/// When `sta` is true, passive/DFS channels are kept so client uplink can join them.
+fn usable_mode(b: &[u8], sta: bool) -> Vec<(u32, u32)> {
     let a = |t: u16| Attrs(b).find(|x| x.0 == t).map(|x| x.1);
     let Some(w) = a(1).map(|w| g32(w, 0)) else {
         return vec![];
@@ -67,8 +74,7 @@ fn usable(b: &[u8]) -> Vec<(u32, u32)> {
                 let has = |t: u16| Attrs(f).any(|x| x.0 == t);
                 if let Some(c) = Attrs(f).find(|x| x.0 == 1).and_then(|x| chan(g32(x.1, 0)))
                     && !has(2)
-                    && !has(3)
-                    && !has(5)
+                    && (sta || (!has(3) && !has(5)))
                 {
                     v.push((w, c))
                 }
@@ -76,6 +82,10 @@ fn usable(b: &[u8]) -> Vec<(u32, u32)> {
         }
     }
     v
+}
+/// (wiphy, channel) for every channel an access point may use, from one GET_WIPHY answer.
+fn usable(b: &[u8]) -> Vec<(u32, u32)> {
+    usable_mode(b, false)
 }
 /// All wireless interfaces that exist now.
 pub fn list() -> Vec<Phy> {
@@ -95,16 +105,19 @@ pub fn list() -> Vec<Phy> {
     ifs.sort();
     let mut m = n.msg(1, DUMP);
     m.attr(174, &[]);
-    let ch: Vec<(u32, u32)> =
-        n.s.one(m)
-            .unwrap_or_default()
-            .iter()
-            .flat_map(|(_, b)| usable(b.get(4..).unwrap_or(&[])))
-            .collect();
+    let raw_wiphy = n.s.one(m).unwrap_or_default();
+    let ch: Vec<(u32, u32)> = raw_wiphy
+        .iter()
+        .flat_map(|(_, b)| usable(b.get(4..).unwrap_or(&[])))
+        .collect();
+    let sta_ch: Vec<(u32, u32)> = raw_wiphy
+        .iter()
+        .flat_map(|(_, b)| usable_mode(b.get(4..).unwrap_or(&[]), true))
+        .collect();
     ifs.into_iter()
         .map(|(dev, w)| {
-            let of = |r: std::ops::Range<u32>| {
-                ch.iter()
+            let of = |src: &[(u32, u32)], r: std::ops::Range<u32>| {
+                src.iter()
                     .filter(|c| c.0 == w && r.contains(&c.1))
                     .map(|c| c.1)
                     .collect()
@@ -112,8 +125,9 @@ pub fn list() -> Vec<Phy> {
             Phy {
                 dev,
                 phy: w,
-                two: of(1..14),
-                five: of(36..178),
+                two: of(&ch, 1..14),
+                five: of(&ch, 36..178),
+                sta_five: of(&sta_ch, 36..178),
             }
         })
         .collect()

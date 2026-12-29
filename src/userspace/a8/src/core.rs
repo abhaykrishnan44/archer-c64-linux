@@ -440,13 +440,15 @@ impl Core {
         self.stop_once("channel2");
         self.stop_once("channel5");
         if let Some(p) = two.map(|i| &all[i]) {
+            let chans: Vec<u32> = p.two.iter().copied().filter(|c| *c < 12).collect();
             self.radios.push(Radio {
                 dev: p.dev.clone(),
                 phy: p.phy,
                 five: false,
                 auto: None,
                 since: None,
-                chans: p.two.iter().copied().filter(|c| *c < 12).collect(),
+                sta_chans: chans.clone(),
+                chans,
             })
         }
         if let Some(p) = five.map(|i| &all[i]) {
@@ -462,6 +464,7 @@ impl Core {
                     .copied()
                     .filter(|c| matches!(c, 36..=48 | 149..=165))
                     .collect(),
+                sta_chans: p.sta_five.clone(),
             })
         }
         for (i, r) in self.radios.iter().enumerate() {
@@ -565,7 +568,11 @@ impl Core {
         self.wifi = "starting".into();
         self.wifi_at = Instant::now();
         self.spawn(
-            vec!["/sbin/a8".into(), "radio".into(), svc::COUNTRY.into()],
+            vec![
+                "/sbin/a8".into(),
+                "radio".into(),
+                self.c.get("wifi.country").into(),
+            ],
             "radio",
             300,
         )
@@ -1271,7 +1278,7 @@ impl Core {
                 .iter()
                 .find(|r| r.five == (c.get("uplink.band") == "5"))
         {
-            want.push(svc::uplink(c, &r.chans, &mac_s(&self.up_mac())))
+            want.push(svc::uplink(c, &r.sta_chans, &mac_s(&self.up_mac())))
         }
         for r in &self.radios {
             want.extend(svc::hostapd(
@@ -1809,6 +1816,10 @@ impl Core {
         }
         if ch("vpn.") {
             self.vpn_try = None
+        }
+        if ch("wifi.country") && !self.radios.is_empty() {
+            let _ = crate::radio::set_country(self.c.get("wifi.country"));
+            self.find_radios();
         }
         // a changed channel or width: measure (again) if it is automatic
         for r in &mut self.radios {
