@@ -9,6 +9,7 @@ use std::os::fd::AsRawFd;
 #[cfg(feature = "tls")]
 unsafe extern "C" {
     fn a8_ctx_client(r: *const u8, n: u32) -> *mut c_void;
+    #[allow(dead_code)]
     fn a8_ctx_server(c: *const u8, cn: u32, k: *const u8, kn: u32) -> *mut c_void;
     fn a8_tls_new(c: *mut c_void, fd: c_int, name: *const c_char, pin: *const u8) -> *mut c_void;
     fn a8_tls_shake(t: *mut c_void, e: *mut c_int) -> c_int;
@@ -93,6 +94,7 @@ impl Ctx {
         let p = unsafe { a8_ctx_client(ROOTS.as_ptr(), ROOTS.len() as u32) };
         (!p.is_null()).then_some(Ctx(p))
     }
+    #[allow(dead_code)]
     pub fn server(cert: &[u8], key: &[u8]) -> Option<Ctx> {
         let p = unsafe {
             a8_ctx_server(
@@ -113,6 +115,7 @@ impl Ctx {
             pin.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
         )
     }
+    #[allow(dead_code)]
     pub fn accept(&self, sock: TcpStream) -> Option<Tls> {
         self.make(sock, std::ptr::null(), std::ptr::null())
     }
