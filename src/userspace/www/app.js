@@ -349,6 +349,109 @@ const pages = {
           h('tr', {}, h('th', {}, 'orange:wan'), h('td', {}, 'WAN / Internet (orange)')))));
   }],
 
+  procs: ['Processes', async () => {
+    const box = h('div', {});
+    put(h('div', { class: 'page-h' }, h('h1', {}, 'Processes'), h('button', { type: 'button', class: 'plain sm', onclick: show }, 'Refresh')), box);
+    const sig = async (pid, s, label) => {
+      if (s == 9 && !ask('Force kill (SIGKILL) PID ' + pid + '?')) return;
+      await api('kill', { pid: '' + pid, sig: '' + s });
+      note('Sent ' + label + ' to PID ' + pid);
+      setTimeout(show, 300);
+    };
+    const rows = await api('procs');
+    box.replaceChildren(card(null, h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'PID'), h('th', {}, 'Command'), h('th', {}, 'Memory'), h('th', {}, 'State'), h('th', {}, 'Signal'))),
+      h('tbody', {}, rows.map(p => h('tr', {},
+        h('td', { class: 'mono' }, p.pid),
+        h('td', { class: 'mono' }, p.cmd),
+        h('td', { class: 'mono' }, p.rss ? p.rss + ' KB (' + p.mem_pct + '%)' : '–'),
+        h('td', { class: 'soft' }, p.state),
+        h('td', {}, p.pid > 1 ? h('div', { class: 'badges' },
+          h('button', { type: 'button', class: 'plain sm', onclick: () => sig(p.pid, 1, 'SIGHUP') }, 'HUP'),
+          h('button', { type: 'button', class: 'danger sm', onclick: () => sig(p.pid, 15, 'SIGTERM') }, 'Term'),
+          h('button', { type: 'button', class: 'danger sm', onclick: () => sig(p.pid, 9, 'SIGKILL') }, 'Kill')) : badge('idle', 'init')))))))));
+  }],
+
+  startup: ['Startup', async () => {
+    const svcs = await api('svcs');
+    const act = async (name, a) => {
+      await api('svcact', { name, act: a });
+      note(a + ' sent to ' + name);
+      setTimeout(show, 500);
+    };
+    put(h('h1', {}, 'Startup & Supervised Services'),
+      card(null, h('p', { class: 'help' }, 'All services are supervised directly by a8 (no OpenWrt initscripts). Restarting a service sends SIGTERM and lets a8 respawn it cleanly.'),
+        h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+          h('thead', {}, h('tr', {}, h('th', {}, 'Service'), h('th', {}, 'PID'), h('th', {}, 'Restarts'), h('th', {}, 'State'), h('th', {}, 'Actions'))),
+          h('tbody', {}, svcs.map(s => h('tr', {},
+            h('td', { class: 'mono' }, h('b', {}, s.name)),
+            h('td', { class: 'mono' }, s.pid || '–'),
+            h('td', { class: 'mono' }, s.starts),
+            h('td', {}, badge(s.up ? 'ok' : 'idle', s.up ? 'Running' : 'Stopped')),
+            h('td', {}, h('div', { class: 'badges' },
+              h('button', { type: 'button', class: 'plain sm', onclick: () => act(s.name, 'restart') }, 'Restart'),
+              s.name != 'web' && s.up && h('button', { type: 'button', class: 'danger sm', onclick: () => act(s.name, 'stop') }, 'Stop'))))))))));
+  }],
+
+  cron: ['Scheduled Tasks', async () => {
+    st = await api('status');
+    const acts = [['reboot', 'Reboot router'], ['wifi_restart', 'Restart Wi-Fi'], ['blockget', 'Refresh Adblock lists'], ['ddns', 'Force DDNS update']];
+    const items = list('cron');
+    const f = (p, r) => [
+      field('on', 'Enabled', 'check', { value: r ? p[0] : '1' }),
+      h('div', { class: 'form-g' },
+        field('hh', 'Hour (0–23, UTC)', 'num', { value: r ? p[1] : '4' }),
+        field('mm', 'Minute (0–59)', 'num', { value: r ? p[2] : '5' })),
+      field('act', 'Action', acts, { value: r ? p[3] : 'reboot' }),
+    ];
+    const mk = v => [v.on, v.hh, v.mm, v.act].join('|');
+    const utcNow = st.synced ? new Date(st.time * 1000).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : 'waiting for NTP sync';
+    put(h('h1', {}, 'Scheduled Tasks (Cron)'),
+      card('Daily Tasks (built-in scheduler)',
+        h('p', { class: 'help' }, 'Current router time: ', h('b', { class: 'mono' }, utcNow), '. Runs safe built-in actions only (no arbitrary shell execution).'),
+        items.length ? h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+          h('thead', {}, h('tr', {}, h('th', {}, 'Schedule'), h('th', {}, 'Action'), h('th', {}, 'Status'), h('th', {}, 'Edit'))),
+          h('tbody', {}, items.map(([k, r]) => {
+            const p = r.split('|');
+            return h('tr', {},
+              h('td', { class: 'mono' }, p[2].padStart(2, '0') + ' ' + p[1].padStart(2, '0') + ' * * *'),
+              h('td', {}, p[3]),
+              h('td', {}, badge(p[0] == '1' ? 'ok' : 'idle', p[0] == '1' ? 'Enabled' : 'Off')),
+              h('td', {}, h('details', {}, h('summary', {}, 'Edit'), inner(f(p, r), async v => { await save({ [k]: mk(v) }); show(); }, h('button', { type: 'button', class: 'danger sm', onclick: async () => { await save({ [k]: '' }); show(); } }, 'Delete')))));
+          })))) : h('p', { class: 'help' }, 'No scheduled tasks configured.'),
+        h('details', { class: 'item' }, h('summary', {}, '+ Add scheduled task'), inner(f([], ''), async v => { await save({ [free('cron')]: mk(v) }); show(); }))));
+  }],
+
+  wol: ['Wake on LAN', () => {
+    const items = list('wol');
+    const out = h('p', { class: 'help', role: 'status' }, '');
+    const wake = async mac => {
+      out.textContent = 'Sending magic packet to ' + mac + '…';
+      await api('wol', { mac });
+      out.textContent = 'Magic packet sent to ' + mac + ' (UDP port 9 on br-lan).';
+      note('WoL sent to ' + mac);
+    };
+    const f = (p, r) => [field('n', 'Host name', 'text', { value: r ? p[0] : '', max: 32, hint: 'e.g. nas' }), field('m', 'MAC address', 'text', { value: r ? p[1] : '', hint: 'aa:bb:cc:dd:ee:ff' })];
+    put(h('h1', {}, 'Wake on LAN'),
+      card('Wake on LAN Targets',
+        h('p', { class: 'help' }, 'Built-in UDP magic packet sender (no etherwake binary needed). Broadcasts on br-lan port 9.'),
+        items.length ? h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+          h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'MAC Address'), h('th', {}, 'Interface'), h('th', {}, 'Actions'))),
+          h('tbody', {}, items.map(([k, r]) => {
+            const p = r.split('|');
+            return h('tr', {},
+              h('td', {}, h('b', {}, p[0])),
+              h('td', { class: 'mono' }, p[1]),
+              h('td', { class: 'mono soft' }, 'br-lan'),
+              h('td', {}, h('div', { class: 'badges' },
+                h('button', { type: 'button', class: 'sm', onclick: () => wake(p[1]) }, 'Wake'),
+                h('details', {}, h('summary', {}, 'Edit'), inner(f(p, r), async v => { await save({ [k]: [v.n, v.m].join('|') }); show(); }, h('button', { type: 'button', class: 'danger sm', onclick: async () => { await save({ [k]: '' }); show(); } }, 'Delete'))))));
+          })))) : h('p', { class: 'help' }, 'No targets saved yet.'),
+        h('details', { class: 'item' }, h('summary', {}, '+ Add target'), inner(f([], ''), async v => { await save({ [free('wol')]: [v.n, v.m].join('|') }); show(); })),
+        out),
+      form('Quick Wake (unsaved MAC)', [field('mac', 'MAC address', 'text', { value: '', hint: 'aa:bb:cc:dd:ee:ff' })], v => wake(v.mac), 'Send Magic Packet'));
+  }],
+
   fwup: ['Backup / Flash Firmware', async () => {
     const up = h('div', {});
     put(h('h1', {}, 'Backup & Firmware Upgrade'),
@@ -621,8 +724,8 @@ const pages = {
 // --- OpenWrt LuCI top-bar menu tree -----------------------------------------------------------
 const MENUS = [
   ['Status', ['home', 'dev', 'usteer', 'log', 'diag']],
-  ['System', ['sys', 'leds', 'fwup', 'ssh', 'pwr']],
-  ['Services', ['dns', 'ddns', 'vpn']],
+  ['System', ['sys', 'leds', 'procs', 'startup', 'cron', 'fwup', 'ssh', 'pwr']],
+  ['Services', ['dns', 'ddns', 'wol', 'vpn']],
   ['Network', ['prof', 'net', 'wifi', 'roam', 'fw']],
 ];
 const closeMenus = () => document.querySelectorAll('.menu.open').forEach(m => m.classList.remove('open'));

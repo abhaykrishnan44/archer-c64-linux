@@ -240,6 +240,7 @@ struct Core {
     ddns_ok: bool,
     ddns_ip: Option<Ipv4Addr>,
     ddns_sent_ip: Option<Ipv4Addr>,
+    last_cron_min: u64,
     boot: Instant,
     fw_error: bool,
     button: Option<Instant>,
@@ -2154,6 +2155,85 @@ impl Core {
             "session" => done(),
             "status" => ok(self.status()),
             "devices" => ok(self.devices()),
+            "procs" => ok(self.procs_json()),
+            "kill" => {
+                let Ok(pid) = a("pid").parse::<i32>() else {
+                    return (err(400, "invalid pid"), None);
+                };
+                if pid <= 1 {
+                    return (err(400, "refusing to signal init (pid <= 1)"), None);
+                }
+                let sig = match a("sig") {
+                    "1" => 1,
+                    "9" => 9,
+                    "15" => 15,
+                    _ => return (err(400, "allowed signals: 1 (HUP), 15 (TERM), 9 (KILL)"), None),
+                };
+                sys::sig(pid, sig);
+                done()
+            }
+            "svcs" => {
+                let mut arr = Obj::arr();
+                for r in &self.run {
+                    let mut o = Obj::new();
+                    o.s("name", r.spec.name)
+                        .n("pid", r.pid().unwrap_or(0) as u64)
+                        .n("starts", r.starts as u64)
+                        .b("up", r.pid().is_some());
+                    arr.item(&o.end());
+                }
+                ok(arr.end())
+            }
+            "svcact" => {
+                let name = a("name");
+                let act = a("act");
+                let Some(r) = self.run.iter().find(|r| r.spec.name == name) else {
+                    return (err(404, "service not found"), None);
+                };
+                if name == "web" && act == "stop" {
+                    return (err(400, "cannot stop web server from UI"), None);
+                }
+                if let Some(pid) = r.pid() {
+                    match act {
+                        "restart" | "stop" => {
+                            sys::sig(pid as i32, 15);
+                            done()
+                        }
+                        "hup" => {
+                            sys::sig(pid as i32, 1);
+                            done()
+                        }
+                        _ => err(400, "invalid action"),
+                    }
+                } else {
+                    self.dirty = true;
+                    done()
+                }
+            }
+            "wol" => {
+                let Some(mac) = conf::mac(a("mac")) else {
+                    return (err(400, "invalid MAC address"), None);
+                };
+                let mut pkt = [0u8; 102];
+                pkt[..6].fill(0xff);
+                for i in 0..16 {
+                    pkt[6 + i * 6..12 + i * 6].copy_from_slice(&mac);
+                }
+                let (ip, len) = self.v4.ip.unwrap_or_else(|| svc::lan(&self.c));
+                let bcast = Ipv4Addr::from(u32::from(ip) | !conf::mask(len));
+                let ok_send = UdpSocket::bind("0.0.0.0:0").and_then(|s| {
+                    s.set_broadcast(true)?;
+                    s.send_to(&pkt, (bcast, 9))
+                        .or_else(|_| s.send_to(&pkt, (Ipv4Addr::BROADCAST, 9)))
+                });
+                match ok_send {
+                    Ok(_) => {
+                        self.logs(&format!("WoL magic packet sent to {}", mac_s(&mac)));
+                        done()
+                    }
+                    Err(e) => err(500, &format!("WoL failed: {e}")),
+                }
+            }
             "dnsblocked" => {
                 let mut arr = Obj::arr();
                 for l in fs::read_to_string(crate::dns::BLOCKED_LOG)
@@ -2610,6 +2690,59 @@ impl Core {
                 .s("country", &dec(p[14]))
                 .s("roam", &dec(p[15]))
                 .s("usteer", &dec(p[18]));
+            arr.item(&o.end());
+        }
+        arr.end()
+    }
+    fn procs_json(&self) -> String {
+        let total_kb = meminfo("MemTotal").max(1);
+        let mut rows: Vec<(u32, String, u64, String)> = Vec::new();
+        if let Ok(rd) = fs::read_dir("/proc") {
+            for e in rd.flatten() {
+                let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
+                    continue;
+                };
+                let d = format!("/proc/{pid}");
+                let st = fs::read_to_string(format!("{d}/status")).unwrap_or_default();
+                let mut name = String::new();
+                let mut rss = 0u64;
+                let mut state = String::new();
+                for l in st.lines() {
+                    if let Some(v) = l.strip_prefix("Name:\t") {
+                        name = v.trim().to_string();
+                    } else if let Some(v) = l.strip_prefix("State:\t") {
+                        state = v.split_whitespace().next().unwrap_or("").to_string();
+                    } else if let Some(v) = l.strip_prefix("VmRSS:\t") {
+                        rss = v
+                            .split_whitespace()
+                            .next()
+                            .and_then(|x| x.parse().ok())
+                            .unwrap_or(0);
+                    }
+                }
+                let raw_cmd = fs::read(format!("{d}/cmdline")).unwrap_or_default();
+                let cmd = if raw_cmd.is_empty() {
+                    format!("[{name}]")
+                } else {
+                    raw_cmd
+                        .split(|&b| b == 0)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| String::from_utf8_lossy(s).into_owned())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                rows.push((pid, cmd, rss, state));
+            }
+        }
+        rows.sort_by_key(|r| r.0);
+        let mut arr = Obj::arr();
+        for (pid, cmd, rss, state) in rows {
+            let mut o = Obj::new();
+            o.n("pid", pid as u64)
+                .s("cmd", &cmd.chars().take(120).collect::<String>())
+                .n("rss", rss)
+                .n("mem_pct", rss * 100 / total_kb)
+                .s("state", &state);
             arr.item(&o.end());
         }
         arr.end()
@@ -3308,6 +3441,45 @@ impl Core {
             a.extend(urls);
             self.spawn(a, "blockget", 500);
         }
+        // Native mini-cron: checks scheduled tasks once per minute when clock is synced (UTC)
+        if self.ready() && self.clock.synced {
+            let cur_min = now() as u64 / 60;
+            if cur_min != self.last_cron_min {
+                self.last_cron_min = cur_min;
+                let (hh, mm) = ((cur_min % 1440) / 60, cur_min % 60);
+                let mut acts = Vec::new();
+                for (_, r) in self.c.recs("cron") {
+                    if r.len() >= 4
+                        && r[0] == "1"
+                        && r[1].parse::<u64>().ok() == Some(hh)
+                        && r[2].parse::<u64>().ok() == Some(mm)
+                    {
+                        acts.push(r[3].to_string());
+                    }
+                }
+                for act in acts {
+                    self.logs(&format!("cron: running {act} at {hh:02}:{mm:02} UTC"));
+                    match act.as_str() {
+                        "reboot" => self.later = Some((Later::Reboot, Instant::now())),
+                        "wifi_restart" => {
+                            for r in &self.run {
+                                if matches!(r.spec.name, "wifi2" | "wifi5" | "uplink")
+                                    && let Some(pid) = r.pid()
+                                {
+                                    sys::sig(pid as i32, 15);
+                                }
+                            }
+                        }
+                        "blockget" => self.lists = None,
+                        "ddns" => {
+                            self.ddns_at = None;
+                            self.ddns_ip = None;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         // Automated DDNS update: runs on WAN IP change, every ddns.int minutes, or retries after 5m on error
         let ddns_url = self.c.get("ddns.url").to_string();
         let cur_ip = self.v4.ip.map(|a| a.0);
@@ -3776,6 +3948,7 @@ pub fn main() -> Result<()> {
         ddns_ok: false,
         ddns_ip: None,
         ddns_sent_ip: None,
+        last_cron_min: u64::MAX,
         boot: t0,
         fw_error: true,
         button: None,

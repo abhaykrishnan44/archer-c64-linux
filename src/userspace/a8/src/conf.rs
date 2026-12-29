@@ -105,6 +105,17 @@ pub static DEFS: &[Def] = &[
     d("dhcp.lease", Int(300, 604800), "43200"),
     l("host", Rec(&[Mac, Ip4, Host]), 32),
     l("dev", Rec(&[Mac, Name, Bool]), 48),
+    l("wol", Rec(&[Name, Mac]), 16),
+    l(
+        "cron",
+        Rec(&[
+            Bool,
+            Int(0, 23),
+            Int(0, 59),
+            One(&["reboot", "wifi_restart", "blockget", "ddns"]),
+        ]),
+        8,
+    ),
     d("wan.proto", One(&["dhcp", "static", "pppoe"]), "dhcp"),
     d("wan.ip", Cidr4(1, 32), ""),
     d("wan.gw", Ip4, ""),
