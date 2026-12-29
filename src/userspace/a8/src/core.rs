@@ -856,7 +856,11 @@ impl Core {
                 stas,
             });
         }
-        self.usteer.step(bcast, &nodes);
+        let send_every = Duration::from_millis(self.c.num("wifi.usteer_int").clamp(500, 30000) as u64);
+        let peer_ttl = Duration::from_secs(self.c.num("wifi.usteer_timeout").clamp(5, 120) as u64);
+        let ssid_filter = self.c.get("wifi.usteer_ssid").to_string();
+        self.usteer
+            .step(bcast, &nodes, send_every, peer_ttl, &ssid_filter);
     }
     fn listen(&mut self) {
         if !self.up() || self.v4.clash || self.later.is_some() {
@@ -2079,6 +2083,120 @@ impl Core {
             "session" => done(),
             "status" => ok(self.status()),
             "devices" => ok(self.devices()),
+            "profiles" => ok(self.profiles_json()),
+            "profsave" => {
+                let slot = match a("slot") {
+                    "0" => "prof.0",
+                    "1" => "prof.1",
+                    _ => return (err(400, "invalid profile slot (use 0 or 1)"), None),
+                };
+                let name = a("name").trim();
+                if name.is_empty() || name.len() > 32 {
+                    return (err(400, "profile name must be 1 to 32 characters"), None);
+                }
+                let keys = [
+                    "sys.mode",
+                    "ap.proto",
+                    "lan.ip",
+                    "ap.gw",
+                    "ap.dns",
+                    "uplink.on",
+                    "uplink.band",
+                    "uplink.ssid",
+                    "uplink.key",
+                    "wifi.ssid",
+                    "wifi.ssid5",
+                    "wifi.key",
+                    "wifi.sec",
+                    "wifi.country",
+                    "wifi.roam",
+                    "wifi.md",
+                    "wifi.ft_ds",
+                    "wifi.usteer",
+                    "wifi.usteer_ssid",
+                ];
+                let mut parts = vec![crate::svc::hexs(name)];
+                for k in keys {
+                    parts.push(crate::svc::hexs(self.c.get(k)));
+                }
+                let enc = parts.join(":");
+                let mut n = self.c.clone();
+                if let Err(e) = change(&mut n, slot, &enc) {
+                    return (e, None);
+                }
+                let r = self.commit(n);
+                if r.0 == 200 {
+                    self.dirty = true;
+                }
+                r
+            }
+            "profapply" => {
+                let slot = match a("slot") {
+                    "0" => "prof.0",
+                    "1" => "prof.1",
+                    _ => return (err(400, "invalid profile slot (use 0 or 1)"), None),
+                };
+                let raw = self.c.get(slot).to_string();
+                if raw.is_empty() {
+                    return (err(404, "profile slot is empty"), None);
+                }
+                let parts: Vec<&str> = raw.split(':').collect();
+                let keys = [
+                    "sys.mode",
+                    "ap.proto",
+                    "lan.ip",
+                    "ap.gw",
+                    "ap.dns",
+                    "uplink.on",
+                    "uplink.band",
+                    "uplink.ssid",
+                    "uplink.key",
+                    "wifi.ssid",
+                    "wifi.ssid5",
+                    "wifi.key",
+                    "wifi.sec",
+                    "wifi.country",
+                    "wifi.roam",
+                    "wifi.md",
+                    "wifi.ft_ds",
+                    "wifi.usteer",
+                    "wifi.usteer_ssid",
+                ];
+                if parts.len() != keys.len() + 1 {
+                    return (err(400, "saved profile format is invalid"), None);
+                }
+                let mut n = self.c.clone();
+                for (i, k) in keys.iter().enumerate() {
+                    let Some(bytes) = crate::image::unhex(parts[i + 1]) else {
+                        return (err(400, "saved profile is corrupted"), None);
+                    };
+                    let val = String::from_utf8_lossy(&bytes).into_owned();
+                    if let Err(e) = change(&mut n, k, &val) {
+                        return (e, None);
+                    }
+                }
+                let r = self.commit(n);
+                if r.0 == 200 {
+                    self.dirty = true;
+                }
+                r
+            }
+            "profdel" => {
+                let slot = match a("slot") {
+                    "0" => "prof.0",
+                    "1" => "prof.1",
+                    _ => return (err(400, "invalid profile slot (use 0 or 1)"), None),
+                };
+                let mut n = self.c.clone();
+                if let Err(e) = change(&mut n, slot, "") {
+                    return (e, None);
+                }
+                let r = self.commit(n);
+                if r.0 == 200 {
+                    self.dirty = true;
+                }
+                r
+            }
             "log" => {
                 let mut o = Obj::arr();
                 for l in &self.log {
@@ -2385,6 +2503,38 @@ impl Core {
         o.s("conf", &t);
         ok(o.end())
     }
+    fn profiles_json(&self) -> String {
+        let dec = |h: &str| {
+            crate::image::unhex(h)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default()
+        };
+        let mut arr = Obj::arr();
+        for (i, slot) in ["prof.0", "prof.1"].iter().enumerate() {
+            let raw = self.c.get(slot);
+            if raw.is_empty() {
+                continue;
+            }
+            let p: Vec<&str> = raw.split(':').collect();
+            if p.len() < 19 {
+                continue;
+            }
+            let mut o = Obj::new();
+            o.n("slot", i as u64)
+                .s("name", &dec(p[0]))
+                .s("mode", &dec(p[1]))
+                .s("ap_proto", &dec(p[2]))
+                .s("lan_ip", &dec(p[3]))
+                .s("up_on", &dec(p[6]))
+                .s("up_ssid", &dec(p[8]))
+                .s("ssid", &dec(p[10]))
+                .s("country", &dec(p[14]))
+                .s("roam", &dec(p[15]))
+                .s("usteer", &dec(p[18]));
+            arr.item(&o.end());
+        }
+        arr.end()
+    }
     fn status(&mut self) -> String {
         let links = self.net.links();
         let wan = self.wan().to_string();
@@ -2399,6 +2549,8 @@ impl Core {
         let mut o = Obj::new();
         o.s("version", VERSION)
             .s("mode", self.c.get("sys.mode"))
+            .b("offload", !self.ap_mode() && !self.c.on("sqm.on") && self.wan() != "ppp0")
+            .b("dns_ok", self.lists_ok)
             .n("uptime", self.boot.elapsed().as_secs())
             .n("time", now() as u64)
             .b("synced", self.clock.synced)
@@ -2548,7 +2700,8 @@ impl Core {
                     .n("freq", p.freq.max(0) as u64)
                     .n("chan", p.channel.max(0) as u64)
                     .n("assoc", p.n_assoc.max(0) as u64)
-                    .n("load", p.load.max(0) as u64);
+                    .n("load", p.load.max(0) as u64)
+                    .n("age", p.seen.elapsed().as_secs());
                 u.item(&q.end());
             }
             o.raw("usteer", &u.end());

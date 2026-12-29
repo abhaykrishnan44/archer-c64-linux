@@ -36,8 +36,6 @@ const STA_LAST_CONNECTED: u8 = 5;
 const BLOB_ID_MASK: u32 = 0x7f00_0000;
 const BLOB_LEN_MASK: u32 = 0x00ff_ffff;
 const MAX_PEERS: usize = 16;
-const PEER_TTL: Duration = Duration::from_secs(30);
-const SEND_EVERY: Duration = Duration::from_secs(2);
 
 pub struct LocalSta {
     pub mac: [u8; 6],
@@ -86,7 +84,7 @@ impl Usteer {
             id,
             seq: 0,
             sock: None,
-            last_send: Instant::now() - SEND_EVERY,
+            last_send: Instant::now() - Duration::from_secs(30),
             peers: Vec::new(),
         }
     }
@@ -106,7 +104,14 @@ impl Usteer {
         self.sock.as_ref()
     }
 
-    pub fn step(&mut self, bcast: Ipv4Addr, nodes: &[LocalNode]) {
+    pub fn step(
+        &mut self,
+        bcast: Ipv4Addr,
+        nodes: &[LocalNode],
+        send_every: Duration,
+        peer_ttl: Duration,
+        ssid_filter: &str,
+    ) {
         if self.id == 0
             && let Some(n) = nodes.first()
         {
@@ -122,15 +127,15 @@ impl Usteer {
         if let Some(s) = self.sock.as_ref() {
             for _ in 0..16 {
                 match s.recv_from(&mut buf) {
-                    Ok((n, _)) => Self::handle_into(&mut self.peers, my_id, &buf[..n]),
+                    Ok((n, _)) => Self::handle_into(&mut self.peers, my_id, ssid_filter, &buf[..n]),
                     Err(_) => break,
                 }
             }
         }
         // 2. Expire stale peers
-        self.peers.retain(|p| p.seen.elapsed() < PEER_TTL);
+        self.peers.retain(|p| p.seen.elapsed() < peer_ttl);
         // 3. Periodically broadcast our local AP nodes + stations
-        if !nodes.is_empty() && self.last_send.elapsed() >= SEND_EVERY {
+        if !nodes.is_empty() && self.last_send.elapsed() >= send_every {
             self.last_send = Instant::now();
             self.seq = self.seq.wrapping_add(1);
             let pkt = encode_apmsg(self.id, self.seq, nodes);
@@ -143,7 +148,7 @@ impl Usteer {
         }
     }
 
-    fn handle_into(peers: &mut Vec<PeerNode>, my_id: u32, data: &[u8]) {
+    fn handle_into(peers: &mut Vec<PeerNode>, my_id: u32, ssid_filter: &str, data: &[u8]) {
         let Some((root_id, root_body)) = parse_attr(data).map(|(i, b, _)| (i, b)) else {
             return;
         };
@@ -185,7 +190,7 @@ impl Usteer {
                     _ => {}
                 }
             }
-            if p.bssid == [0; 6] {
+            if p.bssid == [0; 6] || (!ssid_filter.is_empty() && p.ssid != ssid_filter) {
                 continue;
             }
             if let Some(ex) = peers.iter_mut().find(|x| x.bssid == p.bssid) {

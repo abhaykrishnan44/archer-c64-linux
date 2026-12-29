@@ -125,8 +125,19 @@ pub static DEFS: &[Def] = &[
     d("wifi.md", Str(4, 4), "abcd"),
     d("wifi.ft_ds", Bool, "0"),
     d("wifi.usteer", Bool, "0"),
+    d("wifi.usteer_int", Int(500, 30000), "2000"),
+    d("wifi.usteer_timeout", Int(5, 120), "10"),
+    d("wifi.usteer_max_nr", Int(1, 32), "8"),
+    d("wifi.usteer_load", Int(0, 40), "0"),
+    d("wifi.usteer_band_int", Int(0, 300000), "30000"),
+    d("wifi.usteer_band_snr", Str(1, 4), "-60"),
+    d("wifi.usteer_min_conn", Str(1, 4), "0"),
+    d("wifi.usteer_min_snr", Str(1, 4), "0"),
+    d("wifi.usteer_roam_trig", Str(1, 4), "0"),
     d("wifi.usteer_diff", Int(1, 30), "6"),
     d("wifi.usteer_scan", Str(2, 4), "-60"),
+    d("wifi.usteer_probe", Bool, "0"),
+    d("wifi.usteer_ssid", Opt(&Name), ""),
     d(
         "wifi.country",
         One(&["US", "IN", "DE", "GB", "CA", "AU", "JP"]),
@@ -206,6 +217,8 @@ pub static DEFS: &[Def] = &[
     i("ssh.host", B64(2048), ""),
     i("tls.key", B64(1024), ""),
     i("tls.cert", B64(2048), ""),
+    i("prof.0", Str(0, 1024), ""),
+    i("prof.1", Str(0, 1024), ""),
 ];
 
 pub fn find(key: &str) -> Option<&'static Def> {
