@@ -208,11 +208,23 @@ const pages = {
             h('tr', {}, h('th', {}, 'Status'), h('td', { class: 'badges' }, badge('idle', modeLbl), badge(st.firewall ? 'ok' : 'bad', st.firewall ? 'Firewall OK' : 'Firewall Off'), badge(st.saved ? 'ok' : 'bad', st.saved ? 'Flash RW' : 'Flash RO'))))),
           card('Memory & Services',
             bar('Memory Used', memUsed, memTotal, 'MB', memUsed + ' / ' + memTotal + ' MB (' + (memTotal ? Math.round(memUsed * 100 / memTotal) : 0) + '%)'),
+            st.zram && bar('ZRam Swap', Math.round(st.zram.used_kb / 1024), Math.max(1, Math.round(st.zram.disk_kb / 1024)), 'MB', st.zram.used_kb + ' kB / ' + Math.round(st.zram.disk_kb / 1024) + ' MB'),
             bar('Active Connections', st.conns || 0, Math.max(256, st.conns || 0), '', '' + (st.conns || 0) + ' tracked'),
             st.dns && h('div', { class: 'subkv' },
               h('div', { class: 'kv-row' }, h('span', {}, 'DNS Encryption'), badge(st.dns.tls ? 'ok' : cfg['dns.mode'] == 'isp' ? 'warn' : 'idle', st.dns.tls ? 'DoT Active' : cfg['dns.mode'] == 'isp' ? 'Plain ISP' : 'On demand')),
               h('div', { class: 'kv-row' }, h('span', {}, 'Queries / Blocked'), h('span', { class: 'mono' }, st.dns.total + ' / ' + (cfg['dns.block'] == '1' ? st.dns.blocked + ' (' + dnsBlockedPct + '%)' : 'off'))),
               cfg['dns.block'] == '1' && h('div', { class: 'kv-row' }, h('span', {}, 'Adblock Domains'), h('span', { class: 'mono' }, st.dns.names.toLocaleString() + (st.dns_ok ? ' (daily)' : ' (pending)')))),
+            h('div', { class: 'subkv' },
+              h('div', { class: 'badges' },
+                h('a', { href: '#time' }, badge(cfg['ntp.on'] == '1' ? (st.synced ? 'ok' : 'warn') : 'idle', 'NTP: ' + (cfg['ntp.on'] == '1' ? (st.synced ? 'OK' : 'wait') : 'off'))),
+                h('a', { href: '#dns' }, badge(cfg['dns.block'] == '1' ? (st.dns_ok ? 'ok' : 'warn') : 'idle', 'Adblock: ' + (cfg['dns.block'] == '1' ? (st.dns_ok ? 'ON' : 'sync') : 'off'))),
+                h('a', { href: '#ddns' }, badge(cfg['ddns.on'] == '1' ? (st.ddns && st.ddns.ok ? 'ok' : 'warn') : 'idle', 'DDNS: ' + (cfg['ddns.on'] == '1' ? (st.ddns && st.ddns.ok ? 'OK' : 'wait') : 'off'))),
+                feat().ssh && h('a', { href: '#ssh' }, badge(cfg['ssh.on'] == '1' ? 'ok' : 'idle', 'SSH: ' + (cfg['ssh.on'] == '1' ? 'ON' : 'off'))),
+                feat().roam && h('a', { href: '#roam' }, badge(cfg['wifi.roam'] == '1' ? 'ok' : 'idle', '11r/k/v: ' + (cfg['wifi.roam'] == '1' ? 'ON' : 'off'))),
+                feat().roam && h('a', { href: '#usteer' }, badge(cfg['wifi.usteer'] == '1' ? 'ok' : 'idle', 'usteer: ' + (cfg['wifi.usteer'] == '1' ? (usteerPeers.length + ' peers') : 'off'))),
+                feat().sqm && st.mode != 'ap' && h('a', { href: '#net' }, badge(cfg['sqm.on'] == '1' ? 'ok' : 'idle', 'SQM: ' + (cfg['sqm.on'] == '1' ? 'ON' : 'off'))),
+                h('a', { href: '#cron' }, badge(st.cron_n > 0 ? 'ok' : 'idle', 'Cron: ' + (st.cron_n || 0))),
+                h('a', { href: '#leds' }, badge(cfg['led.on'] == '1' ? 'ok' : 'idle', 'LEDs: ' + (cfg['led.on'] == '1' ? 'ON' : 'off'))))),
             vpnItems.length > 0 && h('div', { class: 'subkv' }, vpnItems.map(([k, v]) => h('div', { class: 'kv-row' }, h('span', {}, k), h('span', { class: 'mono' }, v)))))),
         card(h('span', { class: 'card-h' }, 'Network & Interfaces', badge(wanState[0], wanState[1])),
           h('div', { class: 'grid2 inner-g' },
@@ -245,13 +257,14 @@ const pages = {
               const ssid = x.five && cfg['wifi.ssid5'] || cfg['wifi.ssid'] || '–';
               const ch = cfg[x.five ? 'wifi.chan5' : 'wifi.chan2'];
               const width = cfg[x.five ? 'wifi.width5' : 'wifi.width2'];
+              const txp = cfg[x.five ? 'wifi.txp5' : 'wifi.txp2'];
               const enabled = cfg[x.five ? 'wifi.on5' : 'wifi.on2'] == '1';
               const b = isUp ? ['ok', 'STA Uplink'] : x.on ? ['ok', 'AP Active'] : enabled ? ['warn', 'Stopped'] : ['idle', 'Disabled'];
               return h('div', { class: 'wrow' },
                 h('div', { class: 'whead' }, h('b', {}, band + ' (' + x.dev + ')'), badge(b[0], b[1])),
                 h('div', { class: 'wmeta' },
                   isUp ? h('span', { class: 'soft' }, 'Used for repeater uplink.')
-                    : [h('span', {}, 'SSID: ', h('b', {}, ssid)), h('span', {}, 'Ch: ', h('b', { class: 'mono' }, ch && ch != '0' ? ch : 'Auto')), width && h('span', {}, 'Width: ', h('b', { class: 'mono' }, width + ' MHz')), !x.on && enabled && x.why && h('span', { class: 'err' }, x.why)]));
+                    : [h('span', {}, 'SSID: ', h('b', {}, ssid)), h('span', {}, 'Ch: ', h('b', { class: 'mono' }, ch && ch != '0' ? ch : 'Auto')), width && h('span', {}, 'Width: ', h('b', { class: 'mono' }, width + ' MHz')), h('span', {}, 'TX: ', h('b', { class: 'mono' }, txp && txp != '0' ? txp + ' dBm' : 'Auto')), !x.on && enabled && x.why && h('span', { class: 'err' }, x.why)]));
             }),
             usteerPeers.length > 0 && h('div', { class: 'wrow' },
               h('div', { class: 'whead' }, h('b', {}, 'usteer Neighbors'), h('a', { href: '#usteer', class: 'small-link' }, usteerPeers.length + ' synced →')),
@@ -389,10 +402,39 @@ const pages = {
       note(a + ' sent to ' + name);
       setTimeout(show, 500);
     };
-    put(h('h1', {}, 'Startup & Supervised Services'),
-      card(null, h('p', { class: 'help' }, 'All services are supervised directly by a8 (no OpenWrt initscripts). Restarting a service sends SIGTERM and lets a8 respawn it cleanly.'),
+    const tog = async (key, cur) => {
+      await save({ [key]: cur == '1' ? '0' : '1' });
+      show();
+    };
+    const bgSvcs = [
+      ['Adblock (daily lists)', 'dns.block', '#dns', true],
+      ['Dynamic DNS (DDNS)', 'ddns.on', '#ddns', true],
+      ['NTP Time Sync', 'ntp.on', '#time', true],
+      ['Dropbear SSH', 'ssh.on', '#ssh', feat().ssh],
+      ['WireGuard Server', 'wg.on', '#vpn', feat().wg],
+      ['WireGuard VPN Client', 'vpn.on', '#vpn', feat().wg],
+      ['Remote Mgmt Tunnel', 'mgmt.on', '#ssh', feat().wg],
+      ['802.11r/k/v Roaming', 'wifi.roam', '#roam', feat().roam],
+      ['usteer UDP Peer Sync', 'wifi.usteer', '#usteer', feat().roam],
+      ['SQM Traffic Shaping', 'sqm.on', '#net', feat().sqm],
+      ['Guest Wi-Fi', 'guest.on', '#wifi', true],
+      ['Front-Panel LEDs', 'led.on', '#leds', true],
+    ].filter(x => x[3]);
+    put(h('h1', {}, 'Startup & Background Services'),
+      card('Service Enable / Disable',
+        h('p', { class: 'help' }, 'Quickly enable or disable background features. Wake on LAN runs on-demand (0 background RAM).'),
         h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
-          h('thead', {}, h('tr', {}, h('th', {}, 'Service'), h('th', {}, 'PID'), h('th', {}, 'Restarts'), h('th', {}, 'State'), h('th', {}, 'Actions'))),
+          h('thead', {}, h('tr', {}, h('th', {}, 'Service'), h('th', {}, 'State'), h('th', {}, 'Action'))),
+          h('tbody', {}, bgSvcs.map(([label, key, href]) => {
+            const on = cfg[key] == '1';
+            return h('tr', {},
+              h('td', {}, h('a', { href }, h('b', {}, label))),
+              h('td', {}, badge(on ? 'ok' : 'idle', on ? 'Enabled' : 'Disabled')),
+              h('td', {}, h('button', { type: 'button', class: (on ? 'danger' : '') + ' sm', onclick: () => tog(key, cfg[key]) }, on ? 'Disable' : 'Enable')));
+          }))))),
+      card('Supervised Daemons (a8 init)', h('p', { class: 'help' }, 'Live child processes managed directly by a8.'),
+        h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+          h('thead', {}, h('tr', {}, h('th', {}, 'Daemon'), h('th', {}, 'PID'), h('th', {}, 'Restarts'), h('th', {}, 'State'), h('th', {}, 'Actions'))),
           h('tbody', {}, svcs.map(s => h('tr', {},
             h('td', { class: 'mono' }, h('b', {}, s.name)),
             h('td', { class: 'mono' }, s.pid || '–'),
@@ -444,7 +486,7 @@ const pages = {
     const f = (p, r) => [field('n', 'Host name', 'text', { value: r ? p[0] : '', max: 32, hint: 'e.g. nas' }), field('m', 'MAC address', 'text', { value: r ? p[1] : '', hint: 'aa:bb:cc:dd:ee:ff' })];
     put(h('h1', {}, 'Wake on LAN'),
       card('Wake on LAN Targets',
-        h('p', { class: 'help' }, 'Built-in UDP magic packet sender (no etherwake binary needed). Broadcasts on br-lan port 9.'),
+        h('p', { class: 'help' }, badge('idle', 'On-demand (no background service)'), ' Built-in UDP magic packet sender on br-lan port 9.'),
         items.length ? h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
           h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'MAC Address'), h('th', {}, 'Interface'), h('th', {}, 'Actions'))),
           h('tbody', {}, items.map(([k, r]) => {
@@ -546,7 +588,7 @@ const pages = {
     const allowed = new Set(list('dns.allow').map(x => x[1].toLowerCase()));
     const ds = st.dns;
     put(h('h1', {}, 'DNS & Adblock'),
-      card('Adblock Status (built-in daily updater)', h('div', { class: 'wmeta' },
+      card(h('span', { class: 'card-h' }, 'Adblock Status (built-in daily updater)', h('button', { type: 'button', class: (cfg['dns.block'] == '1' ? 'danger' : '') + ' sm', onclick: async () => { await save({ 'dns.block': cfg['dns.block'] == '1' ? '0' : '1' }); show(); } }, cfg['dns.block'] == '1' ? 'Disable' : 'Enable')), h('div', { class: 'wmeta' },
         h('span', {}, 'State: ', badge(cfg['dns.block'] == '1' ? (st.dns_ok ? 'ok' : 'warn') : 'idle', cfg['dns.block'] == '1' ? (st.dns_ok ? 'Active (updates daily)' : 'Enabled — awaiting sync') : 'Disabled')),
         ds && h('span', {}, 'Domains loaded: ', h('b', { class: 'mono' }, ds.names.toLocaleString())),
         ds && h('span', {}, 'Blocked / Total: ', h('b', { class: 'mono' }, ds.blocked + ' / ' + ds.total)),
@@ -595,7 +637,9 @@ const pages = {
         h('span', {}, 'State: ', badge(state[0], state[1])),
         dd && dd.ip && h('span', {}, 'Last updated IP: ', h('b', { class: 'mono' }, dd.ip)),
         h('span', {}, 'Interval: ', h('b', {}, (cfg['ddns.int'] || '15') + ' min (instant on IP change)'))),
-      h('div', { class: 'row' }, h('button', { type: 'button', class: 'sm', onclick: async () => { await api('ddnsnow'); note('DDNS update queued (check System Log).'); } }, 'Update now'))),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: (cfg['ddns.on'] == '1' ? 'danger' : '') + ' sm', onclick: async () => { await save({ 'ddns.on': cfg['ddns.on'] == '1' ? '0' : '1' }); show(); } }, cfg['ddns.on'] == '1' ? 'Disable DDNS' : 'Enable DDNS'),
+        h('button', { type: 'button', class: 'sm', onclick: async () => { await api('ddnsnow'); note('DDNS update queued (check System Log).'); } }, 'Update now'))),
       form('DDNS Webhook (HTTPS GET)', [
         field('ddns.on', 'Enable automated DDNS updates', 'check'),
         field('ddns.url', 'Update URL (secret, masked)', 'pass', { max: 200, help: 'HTTPS only. Token stays hidden after saving. Use %IP% as placeholder for current WAN IPv4.' }),
@@ -609,6 +653,9 @@ const pages = {
     const seen = k => { const s = (st.wg || []).find(x => x.key == k); return s && s.ago ? 'last handshake ' + ago(s.ago) + ' ago · RX ' + size(s.rx) + ' / TX ' + size(s.tx) : 'waiting for handshake'; };
     const peers = list('wg.peer'), v = (st.vpn || [])[0], out = h('div', {});
     put(h('h1', {}, 'WireGuard VPN'),
+      card('Quick Service Toggle', h('div', { class: 'row' },
+        h('button', { type: 'button', class: (cfg['wg.on'] == '1' ? 'danger' : '') + ' sm', onclick: async () => { await save({ 'wg.on': cfg['wg.on'] == '1' ? '0' : '1' }); show(); } }, cfg['wg.on'] == '1' ? 'Disable Server' : 'Enable Server'),
+        h('button', { type: 'button', class: (cfg['vpn.on'] == '1' ? 'danger' : '') + ' sm', onclick: async () => { await save({ 'vpn.on': cfg['vpn.on'] == '1' ? '0' : '1' }); show(); } }, cfg['vpn.on'] == '1' ? 'Disable VPN Client' : 'Enable VPN Client'))),
       settings('WireGuard Server (Road Warrior)', [
         field('wg.on', 'Enable WireGuard server', 'check'),
         field('wg.port', 'Listen port (UDP)', 'num'),

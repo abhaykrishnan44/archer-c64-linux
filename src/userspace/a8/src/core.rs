@@ -2905,6 +2905,24 @@ impl Core {
                 .unwrap_or(0)
         };
         o.n("mem", g("MemTotal:")).n("free", g("MemAvailable:"));
+        let zdisk_b: u64 = fs::read_to_string("/sys/block/zram0/disksize")
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        if zdisk_b > 0 {
+            let zused: u64 = fs::read_to_string("/proc/swaps")
+                .unwrap_or_default()
+                .lines()
+                .find(|l| l.starts_with("/dev/zram0"))
+                .and_then(|l| l.split_whitespace().nth(3))
+                .and_then(|x| x.parse().ok())
+                .unwrap_or(0);
+            let mut z = Obj::new();
+            z.n("disk_kb", zdisk_b / 1024).n("used_kb", zused);
+            o.raw("zram", &z.end());
+        }
+        let cron_n = self.c.recs("cron").filter(|(_, r)| r.first() == Some(&"1")).count() as u64;
+        o.n("cron_n", cron_n);
         o.s(
             "load",
             fs::read_to_string("/proc/loadavg")
