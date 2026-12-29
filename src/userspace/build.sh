@@ -107,7 +107,12 @@ hostap(){ # tree dir config target extra
 	rm -rf $B/obj-$1; cp -r $SRC/$1 $B/obj-$1; cd $B/obj-$1/$2; cp $S/configs/$3 .config
 	make -s $J CC=$CC PKG_CONFIG=false EXTRA_CFLAGS="$OPT $HARD -DWOLFSSL_USER_SETTINGS -I$SR/include/libnl-tiny -w -Wno-implicit-function-declaration -DHOSTAP_BUILD" LDFLAGS="$LDF ${5:-}" LIBNL_INC=$SR/include/libnl-tiny $4 >make.log 2>&1 || { tail -30 make.log; exit 1; }
 }
-st_hostapd(){ nl_build; hostap hostapd hostapd hostapd.config hostapd; fin hostapd hostapd; }
+st_hostapd(){
+	nl_build; rm -rf $B/obj-hostapd; cp -r $SRC/hostapd $B/obj-hostapd; cd $B/obj-hostapd/hostapd; cp $S/configs/hostapd.config .config
+	if [ "${A8_WITH_ROAMING:-1}" != 0 ]; then printf 'CONFIG_IEEE80211R_AP=y\nCONFIG_WNM_AP=y\n' >> .config; fi
+	make -s $J CC=$CC PKG_CONFIG=false EXTRA_CFLAGS="$OPT $HARD -DWOLFSSL_USER_SETTINGS -I$SR/include/libnl-tiny -w -Wno-implicit-function-declaration -DHOSTAP_BUILD" LDFLAGS="$LDF" LIBNL_INC=$SR/include/libnl-tiny hostapd >make.log 2>&1 || { tail -30 make.log; exit 1; }
+	fin hostapd hostapd
+}
 st_supplicant(){ nl_build; hostap wpa_supplicant wpa_supplicant wpa_supplicant.config wpa_supplicant; fin wpa_supplicant wpa_supplicant; }
 st_wpas(){ nl_build; local LDF="-static -Wl,--gc-sections" HARD=""; mkdir -p $B/stlib; cp $SR/lib/{libwolfssl.a,libnl-tiny.a} $B/stlib; hostap wpa_supplicant wpa_supplicant wpas-test.config "wpa_supplicant wpa_cli" "-L$B/stlib"; fin wpa_supplicant wpa_supplicant-test; fin wpa_cli wpa_cli-test; }
 st_ppp(){

@@ -29,6 +29,7 @@ const WITH_WG: bool = !matches!(option_env!("A8_WITH_WG"), Some("0"));
 const WITH_PPPOE: bool = !matches!(option_env!("A8_WITH_PPPOE"), Some("0"));
 const WITH_SSH: bool = !matches!(option_env!("A8_WITH_SSH"), Some("0"));
 const WITH_IPV6: bool = !matches!(option_env!("A8_WITH_IPV6"), Some("0"));
+const WITH_ROAMING: bool = !matches!(option_env!("A8_WITH_ROAMING"), Some("0"));
 /// Seconds since 1970 when this firmware was built: the clock never starts earlier than this.
 fn built() -> i64 {
     option_env!("A8_BUILD_TIME")
@@ -213,6 +214,7 @@ struct Core {
     button: Option<Instant>,
     apply: Option<Instant>,
     dog: Option<File>,
+    usteer: crate::usteer::Usteer,
     test: Option<u64>,
     contact: bool,
     join: Join,
@@ -629,9 +631,13 @@ impl Core {
             self.port()
         }
     }
+    /// Is this unit acting as a Dumb AP (Ethernet bridge on the main router's LAN)?
+    fn ap_mode(&self) -> bool {
+        self.c.get("sys.mode") == "ap" && self.ready()
+    }
     /// Does the internet come in over Wi-Fi?
     fn up(&self) -> bool {
-        self.c.on("uplink.on") && self.ready()
+        !self.ap_mode() && self.c.on("uplink.on") && self.ready()
     }
     /// What stands in for the internet port.
     fn port(&self) -> &str {
@@ -802,6 +808,50 @@ impl Core {
     }
     /// Joined, but the next router no longer answers, not even with its hardware address: then the radio is stuck, here or
     /// there. A dead internet behind a router that answers is not a reason. Nobody may be near to switch it off and on.
+    fn tick_usteer(&mut self) {
+        if !(WITH_ROAMING && self.ap_mode() && self.c.on("wifi.usteer")) {
+            self.usteer.stop();
+            return;
+        }
+        let (ip, len) = self.v4.ip.unwrap_or_else(|| svc::lan(&self.c));
+        let mask = conf::mask(len);
+        let bcast = Ipv4Addr::from(u32::from(ip) | !mask);
+        let links = self.net.links();
+        let host = self.c.get("sys.name");
+        let mut nodes = Vec::new();
+        for r in &self.radios {
+            if !self.air[r.five as usize] || r.since.is_some() {
+                continue;
+            }
+            let Some(l) = links.iter().find(|l| l.name == r.dev) else {
+                continue;
+            };
+            let ch = r
+                .channel(self.c.num(if r.five { "wifi.chan5" } else { "wifi.chan2" }))
+                .unwrap_or(0);
+            let s5 = self.c.get("wifi.ssid5");
+            let ssid = if r.five && !s5.is_empty() {
+                s5
+            } else {
+                self.c.get("wifi.ssid")
+            };
+            let stas = crate::radio::peers(l.idx)
+                .into_iter()
+                .map(|(m, s, _)| crate::usteer::LocalSta { mac: m, signal: s })
+                .collect();
+            nodes.push(crate::usteer::LocalNode {
+                name: format!("{host}.{}", r.dev),
+                ssid: ssid.to_string(),
+                bssid: l.mac,
+                freq: crate::usteer::freq_mhz(ch),
+                channel: ch,
+                op_class: crate::usteer::op_class(ch),
+                max_assoc: 40,
+                stas,
+            });
+        }
+        self.usteer.step(bcast, &nodes);
+    }
     fn listen(&mut self) {
         if !self.up() || self.v4.clash || self.later.is_some() {
             self.deaf = Deaf::default();
@@ -874,7 +924,9 @@ impl Core {
         }
     }
     fn wan(&self) -> &str {
-        if self.c.get("wan.proto") == "pppoe" {
+        if self.ap_mode() {
+            "br-lan"
+        } else if self.c.get("wan.proto") == "pppoe" {
             "ppp0"
         } else {
             self.l2()
@@ -935,6 +987,16 @@ impl Core {
         }
         self.net.up(br, true)?;
         let wm = conf::mac(self.c.get("wan.mac")).unwrap_or_else(|| self.mac_plus(1));
+        if self.ap_mode() {
+            if let Some(l) = self.net.link(&self.phys.clone()) {
+                self.net.master(l.idx, br)?;
+                self.net.up(l.idx, true)?;
+            }
+            return Ok(());
+        }
+        if let Some(l) = self.net.link(&self.phys.clone()) {
+            let _ = self.net.master(l.idx, 0);
+        }
         if self.up() {
             return Ok(());
         } // the port stays down meanwhile
@@ -1006,6 +1068,40 @@ impl Core {
     fn refresh_net(&mut self) -> Result<()> {
         let c = self.c.clone();
         let (ip, len) = svc::lan(&c);
+        if self.ap_mode() {
+            // Dumb AP / L2 bridge: WAN port is bridged into br-lan, no NAT, no DHCP server, no forwarding.
+            let br = self.net.create("br-lan", "bridge", 0, |_| {})?;
+            if let Some(p) = self.net.link(&self.phys.clone()) {
+                let _ = self.net.master(p.idx, br);
+                let _ = self.net.up(p.idx, true);
+            }
+            self.net.delete("br-guest");
+            self.net.delete("wanvlan");
+            if c.get("ap.proto") == "static" {
+                self.v4 = V4 {
+                    ip: Some((ip, len)),
+                    gw: c.get("ap.gw").parse().ok(),
+                    dns: ips(Some(c.get("ap.dns"))),
+                    up: self.v4.up.or(Some(Instant::now())),
+                    ..Default::default()
+                };
+            }
+            self.v4.clash = false;
+            let addrs: Vec<Addr> = self
+                .v4
+                .ip
+                .iter()
+                .map(|(a, l)| Addr::new((*a).into(), *l))
+                .collect();
+            self.net.set_addrs(br, false, &addrs)?;
+            self.net.flush_routes(false, |t, o| t != 254 || o != br);
+            if let Some(g) = self.v4.gw {
+                self.net.route(None, false, Some(g.into()), br, 10, 254)?;
+            }
+            self.firewall();
+            sysctl("net/ipv4/ip_forward", "0");
+            return Ok(());
+        }
         self.uplink();
         if let Some(l) = self.net.link(&self.phys.clone())
             && l.up == self.up()
@@ -1194,8 +1290,9 @@ impl Core {
             guest: (c.on("guest.on") && self.ready()).then_some("br-guest"),
             wan,
             wan_ip: self.v4.ip.map(|a| a.0),
-            open: self.ready(),
+            open: self.ready() && !self.ap_mode(),
             ssh: c.on("ssh.on"),
+            usteer: WITH_ROAMING && c.on("wifi.usteer"),
             ping: c.on("fw.ping"),
             force_dns: c.on("dns.force"),
             wg: (c.on("wg.on") && self.ready()).then(|| ("wg0", c.num("wg.port") as u16)),
@@ -1261,6 +1358,31 @@ impl Core {
             return;
         }
         let c = &self.c;
+        if self.ap_mode() {
+            let mut want = vec![svc::web(c)];
+            if c.get("ap.proto") == "dhcp" {
+                want.push(svc::ap_dhcp(c));
+            }
+            for r in &self.radios {
+                want.extend(svc::hostapd(
+                    c,
+                    r,
+                    self.pin.as_deref(),
+                    &hex(&self.mac[4..]),
+                ))
+            }
+            if WITH_SSH {
+                want.extend(svc::dropbear(c));
+            }
+            let pipe = &self.pipe;
+            svc::reconcile(&mut self.run, want, &|| {
+                pipe.as_ref()
+                    .and_then(|p| p.try_clone().ok())
+                    .map(Stdio::from)
+            });
+            self.measure();
+            return;
+        }
         let dev = self.wan().to_string();
         let dns = self.isp_dns();
         let w = Wan { dns: &dns };
@@ -1306,6 +1428,9 @@ impl Core {
     }
     /// WireGuard and traffic shaping: only touched when their own settings change.
     fn extras(&mut self) {
+        if self.ap_mode() {
+            return;
+        }
         let c = self.c.clone();
         let list: Vec<_> = c
             .iter()
@@ -1344,7 +1469,7 @@ impl Core {
     }
     /// The owner's tunnel. It exists before SSH starts, which listens on its address. No name lookup, no VPN in between.
     fn mgmt(&mut self, c: &Conf) -> Result<()> {
-        if !WITH_WG {
+        if !WITH_WG || self.ap_mode() {
             return Ok(());
         }
         let on = c.on("mgmt.on") && self.ready();
@@ -1786,6 +1911,10 @@ impl Core {
                 .filter(|x| x.0.starts_with(k))
                 .ne(new.iter().filter(|x| x.0.starts_with(k)))
         };
+        if ch("sys.mode") || ch("ap.") {
+            self.v4 = V4::default();
+            let _ = self.base();
+        }
         if ch("uplink.") {
             self.join.why = "";
             (self.v4, self.v6) = (V4::default(), no6());
@@ -1908,7 +2037,8 @@ impl Core {
                     .b("wg", WITH_WG)
                     .b("pppoe", WITH_PPPOE)
                     .b("ssh", WITH_SSH)
-                    .b("ipv6", WITH_IPV6);
+                    .b("ipv6", WITH_IPV6)
+                    .b("roam", WITH_ROAMING);
                 o.b("setup", self.ready())
                     .b("in", inside)
                     .s("name", self.c.get("sys.name"))
@@ -2262,6 +2392,7 @@ impl Core {
         let up = |t: Option<Instant>| t.map_or(0, |t| t.elapsed().as_secs());
         let mut o = Obj::new();
         o.s("version", VERSION)
+            .s("mode", self.c.get("sys.mode"))
             .n("uptime", self.boot.elapsed().as_secs())
             .n("time", now() as u64)
             .b("synced", self.clock.synced)
@@ -2401,6 +2532,21 @@ impl Core {
             d.item(&q.end());
         }
         o.raw("radios", &d.end()).s("wifi", &self.wifi);
+        if WITH_ROAMING && self.c.on("wifi.usteer") {
+            let mut u = Obj::arr();
+            for p in &self.usteer.peers {
+                let mut q = Obj::new();
+                q.s("name", &p.name)
+                    .s("ssid", &p.ssid)
+                    .s("bssid", &mac_s(&p.bssid))
+                    .n("freq", p.freq.max(0) as u64)
+                    .n("chan", p.channel.max(0) as u64)
+                    .n("assoc", p.n_assoc.max(0) as u64)
+                    .n("load", p.load.max(0) as u64);
+                u.item(&q.end());
+            }
+            o.raw("usteer", &u.end());
+        }
         if let Ok(mut g) = Wg::new() {
             let t = now() as u64;
             for (dev, key) in [("wg0", "wg"), ("wgvpn", "vpn"), ("wgmgmt", "mgmt")] {
@@ -2878,6 +3024,7 @@ impl Core {
             }
         }
         self.listen();
+        self.tick_usteer();
         // DHCPv6 needs a settled link-local address, which takes a moment after the cable is in
         let go6 = car && self.since.elapsed() > Duration::from_secs(3);
         if go6 != self.go6 {
@@ -3325,6 +3472,7 @@ pub fn main() -> Result<()> {
             .write(true)
             .open("/dev/watchdog")
             .ok(),
+        usteer: crate::usteer::Usteer::new([0; 6]),
         test: test_limit(&fs::read_to_string("/proc/cmdline").unwrap_or_default()),
         contact: false,
         join: Join::default(),

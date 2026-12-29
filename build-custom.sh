@@ -12,6 +12,7 @@ PPPOE=1
 ZRAM=1
 CRASHLOG=1
 SSH=1
+ROAM=1
 IPV6=""
 DRY_RUN=0
 OVERWRITE=0
@@ -29,6 +30,7 @@ Feature toggles (1=keep, 0=remove):
   --zram 0|1         Compressed RAM swap (default: 1)
   --crashlog 0|1     Keep 112 KiB crash console log in RAM (default: 1)
   --ssh 0|1          Dropbear SSH server (default: 1)
+  --roaming 0|1      802.11r/k/v in hostapd + native usteer UDP sync (default: 1)
   --ipv6 0|1         IPv6 / odhcp6c (auto-detected from current branch)
 
 Presets & output:
@@ -57,6 +59,7 @@ while [ $# -gt 0 ]; do
     --zram)      want_bool "$1" "${2:-}"; ZRAM="$2"; shift 2 ;;
     --crashlog)  want_bool "$1" "${2:-}"; CRASHLOG="$2"; shift 2 ;;
     --ssh)       want_bool "$1" "${2:-}"; SSH="$2"; shift 2 ;;
+    --roaming)   want_bool "$1" "${2:-}"; ROAM="$2"; shift 2 ;;
     --ipv6)      want_bool "$1" "${2:-}"; IPV6="$2"; shift 2 ;;
     --slim)      SQM=0; WG=0; PPPOE=0; shift ;;
     --version)   VERSION="${2:?missing value for --version}"; shift 2 ;;
@@ -106,6 +109,7 @@ TAGS=()
 [ "$ZRAM" = 0 ]     && TAGS+=(nozram)
 [ "$CRASHLOG" = 0 ] && TAGS+=(noclog)
 [ "$SSH" = 0 ]      && TAGS+=(nossh)
+[ "$ROAM" = 0 ]     && TAGS+=(noroam)
 [ "$IPV6" = 0 ]     && TAGS+=(noipv6)
 if [ "${#TAGS[@]}" -gt 0 ]; then
   PROFILE="$(IFS=-; echo "${TAGS[*]}")"
@@ -134,6 +138,7 @@ export A8_WITH_SQM="$SQM"
 export A8_WITH_WG="$WG"
 export A8_WITH_PPPOE="$PPPOE"
 export A8_WITH_SSH="$SSH"
+export A8_WITH_ROAMING="$ROAM"
 export A8_WITH_IPV6="$IPV6"
 export KERNEL_FRAGS="$FRAGS"
 export OVERWRITE
@@ -141,7 +146,7 @@ export OVERWRITE
 # Cache signatures
 K_CACHE="build/out/kernel/rel/.frags"
 US_CACHE="build/userspace/out/.feats"
-FEAT_SIG="ver=$FULL_VER sqm=$SQM wg=$WG pppoe=$PPPOE ssh=$SSH ipv6=$IPV6"
+FEAT_SIG="ver=$FULL_VER sqm=$SQM wg=$WG pppoe=$PPPOE ssh=$SSH roam=$ROAM ipv6=$IPV6"
 
 NEED_KERNEL=1
 if [ "$FORCE_KERNEL" = 0 ] && [ -f build/out/kernel/rel/zImage ] && [ -f "$K_CACHE" ] && [ "$(cat "$K_CACHE")" = "$FRAGS" ]; then
@@ -163,7 +168,7 @@ echo "Branch:     $(git rev-parse --abbrev-ref HEAD)"
 echo "Version:    $FULL_VER (profile: $PROFILE)"
 echo "Output:     $OUT (+ .sha256)"
 echo "Kernel:     $FRAGS (rebuild: $([ "$NEED_KERNEL" = 1 ] && echo yes || echo cached))"
-echo "Userspace:  sqm=$SQM wg=$WG pppoe=$PPPOE zram=$ZRAM crashlog=$CRASHLOG ssh=$SSH ipv6=$IPV6 (rebuild: $([ "$NEED_US" = 1 ] && echo yes || echo cached))"
+echo "Userspace:  sqm=$SQM wg=$WG pppoe=$PPPOE zram=$ZRAM crashlog=$CRASHLOG ssh=$SSH roam=$ROAM ipv6=$IPV6 (rebuild: $([ "$NEED_US" = 1 ] && echo yes || echo cached))"
 echo "Docker:     image=${A8_IMAGE:-a8-build} cpus=${CPUS:-default} mem=${MEM:-default} k_j=$K_J us_j=$US_J"
 
 if [ "$DRY_RUN" = 1 ]; then
@@ -192,6 +197,9 @@ if [ "$NEED_US" = 1 ]; then
   [ "$PPPOE" = 1 ] && BASE_NEEDED="$BASE_NEEDED pppd"
   [ "$IPV6" = 1 ] && BASE_NEEDED="$BASE_NEEDED odhcp6c"
   STAGES="a8 rootfs"
+  if [ "$ROAM" != "$(cat build/userspace/out/.roam 2>/dev/null || echo "")" ]; then
+    STAGES="hostapd $STAGES"
+  fi
   for b in $BASE_NEEDED; do
     if [ ! -f "build/userspace/out/$b" ]; then
       STAGES=""
@@ -200,6 +208,7 @@ if [ "$NEED_US" = 1 ]; then
   done
   (cd src/userspace && J="$US_J" ./rk ./build.sh $STAGES)
   mkdir -p "$(dirname "$US_CACHE")"
+  printf '%s\n' "$ROAM" > build/userspace/out/.roam
   printf '%s\n' "$FEAT_SIG" > "$US_CACHE"
 else
   echo "=== userspace (cached)"

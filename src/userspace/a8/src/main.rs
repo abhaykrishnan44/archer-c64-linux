@@ -17,6 +17,7 @@ mod radio;
 mod svc;
 mod sys;
 mod tls;
+mod usteer;
 mod web;
 mod wg;
 

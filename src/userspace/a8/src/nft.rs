@@ -26,6 +26,7 @@ pub struct Fw {
     pub wan_ip: Option<Ipv4Addr>,
     pub open: bool, // set-up finished: sharing allowed
     pub ssh: bool,
+    pub usteer: bool,
     pub ping: bool,
     pub force_dns: bool,
     pub wg: Option<(&'static str, u16)>, // server interface and port
@@ -284,6 +285,9 @@ fn build(f: &Fw, offload: bool) -> Vec<Msg> {
     }
     if f.ssh {
         b.rule("in_lan", r().l4(TCP).dport((22, 22)).ok())
+    }
+    if f.usteer {
+        b.rule("in_lan", r().l4(UDP).dport((16720, 16720)).ok())
     }
     b.rule("in_lan", r().reject());
     b.rule("in_guest", r().drop());

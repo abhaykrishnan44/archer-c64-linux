@@ -377,6 +377,31 @@ pub fn dns(c: &Conf, w: &Wan) -> Spec {
     )
 }
 /// Internet client for the chosen connection type; none for a fixed address.
+pub fn ap_dhcp(c: &Conf) -> Spec {
+    spec(
+        "dhcp4",
+        0,
+        &[
+            "/bin/udhcpc",
+            "-f",
+            "-i",
+            "br-lan",
+            "-s",
+            "/sbin/a8-dhcp4",
+            "-t",
+            "5",
+            "-T",
+            "3",
+            "-A",
+            "8",
+            "-x",
+            &format!("hostname:{}", c.get("sys.name")),
+            "-O",
+            "ntpsrv",
+        ],
+        vec![],
+    )
+}
 pub fn wan(c: &Conf, phys: &str, mtu: u32) -> Option<Spec> {
     match c.get("wan.proto") {
         "dhcp" => Some(spec(
@@ -556,10 +581,20 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
             }
         );
     }
+    let roam = ready && c.on("wifi.roam") && !matches!(option_env!("A8_WITH_ROAMING"), Some("0"));
+    let md_raw = c.get("wifi.md");
+    let md = if md_raw.len() == 4 && md_raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        md_raw
+    } else {
+        "abcd"
+    };
     let bss = |ssid: &str, key: &str, sec: &str, hide: bool| {
-        let (mgmt, pmf) = match sec {
-            "wpa3" => ("SAE", 2),
-            "mixed" => ("WPA-PSK SAE", 1),
+        let (mgmt, pmf) = match (sec, roam) {
+            ("wpa3", true) => ("SAE FT-SAE", 2),
+            ("wpa3", false) => ("SAE", 2),
+            ("mixed", true) => ("WPA-PSK FT-PSK SAE FT-SAE", 1),
+            ("mixed", false) => ("WPA-PSK SAE", 1),
+            (_, true) => ("WPA-PSK FT-PSK", 0),
             _ => ("WPA-PSK WPA-PSK-SHA256", 1),
         };
         let k = if key.len() >= 8 {
@@ -567,8 +602,21 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
         } else {
             format!("sae_password={key}\n")
         };
+        let extra = if roam {
+            format!(
+                "mobility_domain={md}\nft_over_ds={}\nft_psk_generate_local=1\nrrm_neighbor_report=1\nrrm_beacon_report=1\nbss_transition=1\ntime_advertisement=2\n{}",
+                if c.on("wifi.ft_ds") { 1 } else { 0 },
+                if country == "IN" {
+                    "time_zone=IST-5:30\n"
+                } else {
+                    ""
+                }
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "ssid2={}\nutf8_ssid=1\nignore_broadcast_ssid={}\nauth_algs=1\nwpa=2\nwpa_key_mgmt={mgmt}\nrsn_pairwise=CCMP\nieee80211w={pmf}\nsae_pwe=2\nsae_require_mfp=1\nmulticast_to_unicast=1\n{k}",
+            "ssid2={}\nutf8_ssid=1\nignore_broadcast_ssid={}\nauth_algs=1\nwpa=2\nwpa_key_mgmt={mgmt}\nrsn_pairwise=CCMP\nieee80211w={pmf}\nsae_pwe=2\nsae_require_mfp=1\nmulticast_to_unicast=1\n{k}{extra}",
             hexs(ssid),
             hide as u8
         )

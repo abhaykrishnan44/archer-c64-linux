@@ -27,7 +27,7 @@ async function api(cmd, data, raw) {
   return j;
 }
 let cfg = null, st = {}, hello = {};
-const feat = () => hello.feat || { sqm: true, wg: true, pppoe: true, ssh: true, ipv6: true };
+const feat = () => hello.feat || { sqm: true, wg: true, pppoe: true, ssh: true, ipv6: true, roam: true };
 const pageOk = k => k != 'vpn' || feat().wg;
 const load = async () => { cfg = await api('config') };
 const save = async (ch, msg) => { await api('set', ch); await load(); note(msg || 'Saved') };
@@ -160,6 +160,8 @@ const pages = {
       if (st.vpn && st.vpn[0]) { const v = st.vpn[0]; vpnItems.push(['VPN Client', v.ago && v.ago < 200 ? 'Connected (' + v.from + ')' : 'No handshake yet']); }
       if (st.mgmt && st.mgmt[0]) { const m = st.mgmt[0]; vpnItems.push(['Remote Mgmt', m.ago && m.ago < 200 ? 'Connected' : 'No handshake yet']); }
       const ts = $('dash-ts'); if (ts) ts.textContent = 'Updated ' + new Date().toLocaleTimeString();
+      const modeLbl = st.mode == 'ap' ? 'Dumb AP' : u ? 'Repeater' : 'Router';
+      const usteerPeers = st.usteer || [];
       box.replaceChildren(...[
         !st.firewall && h('p', { class: 'msg bad', role: 'alert' }, 'The firewall could not be loaded, so internet sharing is off. See the log on the System page.'),
         !st.saved && h('p', { class: 'msg bad', role: 'alert' }, 'Settings cannot be saved on this router right now. They will be lost at the next restart.'),
@@ -172,7 +174,7 @@ const pages = {
             h('tr', {}, h('th', {}, 'Local Time'), h('td', {}, st.synced ? new Date(st.time * 1000).toLocaleString() : 'Waiting for sync')),
             h('tr', {}, h('th', {}, 'Uptime'), h('td', {}, ago(st.uptime))),
             h('tr', {}, h('th', {}, 'Load Average'), h('td', { class: 'mono' }, st.load || '–')),
-            h('tr', {}, h('th', {}, 'Health'), h('td', { class: 'badges' }, badge(st.firewall ? 'ok' : 'bad', st.firewall ? 'Firewall OK' : 'Firewall Off'), badge(st.saved ? 'ok' : 'bad', st.saved ? 'Flash RW' : 'Flash RO'))))),
+            h('tr', {}, h('th', {}, 'Health'), h('td', { class: 'badges' }, badge('idle', modeLbl), badge(st.firewall ? 'ok' : 'bad', st.firewall ? 'Firewall OK' : 'Firewall Off'), badge(st.saved ? 'ok' : 'bad', st.saved ? 'Flash RW' : 'Flash RO'))))),
           card('Memory & Services',
             bar('Memory Used', memUsed, memTotal, 'MB', memUsed + ' / ' + memTotal + ' MB (' + (memTotal ? Math.round(memUsed * 100 / memTotal) : 0) + '%)'),
             bar('Active Connections', st.conns || 0, Math.max(256, st.conns || 0), '', '' + (st.conns || 0) + ' tracked'),
@@ -219,7 +221,10 @@ const pages = {
                 h('div', { class: 'wmeta' },
                   isUp ? h('span', { class: 'soft' }, 'Dedicated to repeater uplink (AP disabled on this band).')
                     : [h('span', {}, 'SSID: ', h('b', {}, ssid)), h('span', {}, 'Channel: ', h('b', { class: 'mono' }, ch && ch != '0' ? ch : 'Auto')), width && h('span', {}, 'Width: ', h('b', { class: 'mono' }, width + ' MHz')), !x.on && enabled && x.why && h('span', { class: 'err' }, x.why)]));
-            }))),
+            }),
+            usteerPeers.length > 0 && h('div', { class: 'wrow' },
+              h('div', { class: 'whead' }, h('b', {}, 'usteer Neighbor APs'), badge('ok', usteerPeers.length + ' synced')),
+              h('div', { class: 'wmeta' }, usteerPeers.map(p => h('span', {}, h('b', {}, p.name || p.bssid), ' (ch ' + p.chan + ', ' + p.assoc + ' clients)')))))),
         card(h('span', { class: 'card-h' }, 'Associated Devices & Leases (' + onlineCount + ' online / ' + sorted.length + ' total)', h('a', { href: '#dev', class: 'small-link' }, 'Manage →')), devTable),
       ].filter(Boolean));
     };
@@ -227,17 +232,23 @@ const pages = {
   }],
   net: ['Internet', () => {
     const f = feat();
+    const md = field('sys.mode', 'Operating profile', [['router', 'Router / Wi-Fi Repeater (NAT)'], ['ap', 'Dumb AP (Ethernet bridge on main router LAN)']], { help: 'Use Dumb AP with an Ethernet cable to 192.168.1.1 for seamless 802.11r/k/v + usteer roaming. Switch to Router mode when using Wi-Fi repeater uplink.' });
+    const apProto = field('ap.proto', 'Dumb AP IP address', [['dhcp', 'Automatic (DHCP from main router)'], ['static', 'Fixed address']]);
+    const apStatic = h('div', {}, field('lan.ip', 'Management IP with prefix', 'text', { hint: '192.168.1.2/24' }), field('ap.gw', 'Gateway', 'text', { hint: '192.168.1.1' }), field('ap.dns', 'DNS server', 'text', { hint: '192.168.1.1' }));
+    const apBox = h('div', {}, pick(apProto, { static: apStatic }));
     const protos = [['dhcp', 'Automatic (most providers)'], f.pppoe && ['pppoe', 'PPPoE (user name and password)'], ['static', 'Fixed address']].filter(Boolean);
     const p = field('wan.proto', 'Connection type', protos);
     const { wifi, pppoe, ...g } = parts();
     if (f.pppoe) g.pppoe = pppoe;
     const w = field('uplink.on', 'The internet comes from', [['0', 'The internet port (cable)'], ['1', 'Another Wi-Fi network']]);
-    put(h('h1', {}, 'Internet'), settings('Source', pick(w, { 1: wifi }), 'Saved. The connection is being set up.'),
-      settings('Connection', [pick(p, g), f.ipv6 && field('wan.ip6', 'Use IPv6 if the provider offers it', 'check'),
+    put(h('h1', {}, 'Internet'),
+      settings('Profile', pick(md, { ap: apBox }), 'Saved. Switching mode updates the bridge and services.'),
+      cfg['sys.mode'] != 'ap' && settings('Source', pick(w, { 1: wifi }), 'Saved. The connection is being set up.'),
+      cfg['sys.mode'] != 'ap' && settings('Connection', [pick(p, g), f.ipv6 && field('wan.ip6', 'Use IPv6 if the provider offers it', 'check'),
         h('details', {}, h('summary', {}, 'Advanced'), field('wan.vlan', 'VLAN number', 'num', { help: 'Only if your provider asks for it. 0 = none.' }), field('wan.mtu', 'Packet size (MTU)', 'num'), field('wan.mac', 'Hardware (MAC) address', 'text', { help: 'Leave empty for the router’s own.' }))]),
-      form('Home network', [field('lan.ip', 'Router address', 'text', { help: 'With prefix length. After a change, open the page at the new address.' }), field('dhcp.on', 'Give addresses to devices automatically', 'check'), field('dhcp.first', 'First automatic address', 'num', { help: 'Last number, for example 100.' }), field('dhcp.count', 'How many', 'num')],
+      cfg['sys.mode'] != 'ap' && form('Home network', [field('lan.ip', 'Router address', 'text', { help: 'With prefix length. After a change, open the page at the new address.' }), field('dhcp.on', 'Give addresses to devices automatically', 'check'), field('dhcp.first', 'First automatic address', 'num', { help: 'Last number, for example 100.' }), field('dhcp.count', 'How many', 'num')],
         async v => { const c = changed(v), m = c['lan.ip']; await save(c); if (m) moved(m) }),
-      f.sqm && settings('Smooth connection', [h('p', { class: 'help' }, 'Keeps video calls and games responsive while something else downloads. Enter about 90 % of your measured speed. Best up to roughly 100–200 Mbit/s on this router (not yet measured on hardware).'), field('sqm.on', 'On', 'check'), field('sqm.down', 'Download in kbit/s', 'num'), field('sqm.up', 'Upload in kbit/s', 'num')]));
+      cfg['sys.mode'] != 'ap' && f.sqm && settings('Smooth connection', [h('p', { class: 'help' }, 'Keeps video calls and games responsive while something else downloads. Enter about 90 % of your measured speed. Best up to roughly 100–200 Mbit/s on this router (not yet measured on hardware).'), field('sqm.on', 'On', 'check'), field('sqm.down', 'Download in kbit/s', 'num'), field('sqm.up', 'Upload in kbit/s', 'num')]));
   }],
   wifi: ['Wi-Fi', async () => {
     st = await api('status');
@@ -246,6 +257,7 @@ const pages = {
       settings('Your Wi-Fi', [field('wifi.ssid', 'Name', 'text', { max: 32 }), field('wifi.key', 'Password', 'pass', { max: 63, help: 'At least 8 characters; longer is safer.' }), field('wifi.sec', 'Security', sec), field('wifi.on2', '2.4 GHz on (longer range)', 'check'), field('wifi.on5', '5 GHz on (faster)', 'check'),
         h('details', {}, h('summary', {}, 'Advanced'), field('wifi.country', 'Country', [['US', 'United States (US)'], ['IN', 'India (IN)'], ['DE', 'Germany / EU (DE)'], ['GB', 'United Kingdom (GB)'], ['CA', 'Canada (CA)'], ['AU', 'Australia (AU)'], ['JP', 'Japan (JP)']], { help: 'Sets regulatory rules. Client/repeater uplink can join DFS channels (52–144); your own AP stays on non-DFS channels.' }), field('wifi.ssid5', 'Separate name for 5 GHz', 'text', { max: 32, help: 'Empty = same name.' }), field('wifi.chan2', '2.4 GHz channel', [['0', 'Automatic (finds a free one)'], ...[...Array(11)].map((_, i) => ['' + (i + 1), 'Channel ' + (i + 1)])], { help: 'Automatic listens for about 8 seconds when the router starts and when you save it here, then keeps that channel. Channels 1 to 3 can be slow on this router.' }), field('wifi.width2', '2.4 GHz width', [['20', '20 MHz'], ['40', '40 MHz']]),
           field('wifi.chan5', '5 GHz channel', [['0', 'Automatic (finds a free one)'], ...['36', '40', '44', '48', '149', '153', '157', '161', '165'].map(c => [c, 'Channel ' + c])], { help: 'Own AP uses non-DFS channels only. Client/repeater uplink also scans DFS channels allowed by the selected country.' }), field('wifi.width5', '5 GHz width', [['80', '80 MHz'], ['40', '40 MHz'], ['20', '20 MHz']]), field('wifi.hide', 'Hide the network name', 'check'), field('wifi.radio', 'Radio on (off = the driver is not started)', 'check'))], 'Saved. Wi-Fi restarts; you may need to reconnect.'),
+      feat().roam && settings('Roaming (802.11r / 802.11k / 802.11v & usteer)', [h('p', { class: 'help' }, 'Matches OpenWrt fast roaming when using Dumb AP mode on the same LAN (e.g. SSID Villa-21, WPA2-PSK CCMP, mobility domain abcd, FT over air).'), field('wifi.roam', 'Enable 802.11r / k / v fast roaming', 'check'), field('wifi.md', 'Mobility domain (4 hex chars)', 'text', { max: 4, hint: 'abcd' }), field('wifi.ft_ds', 'FT over DS (leave off for over-the-air)', 'check'), field('wifi.usteer', 'Sync with OpenWrt usteer peers (UDP 16720)', 'check', { help: 'Broadcasts local AP + station metrics to peer OpenWrt usteerd nodes and receives neighbor AP info in Dumb AP mode.' })], 'Saved. Wi-Fi restarts to apply roaming settings.'),
       settings('Guest network', [h('p', { class: 'help' }, 'Internet only. Guests cannot see your devices, each other or this page.'), field('guest.on', 'On', 'check'), field('guest.ssid', 'Name', 'text', { max: 32 }), field('guest.key', 'Password', 'pass', { max: 63 })]));
   }],
   dev: ['Devices', async () => {
