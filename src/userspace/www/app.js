@@ -118,6 +118,7 @@ const wifiState = () => st.wifi && h('div', { class: 'msg' }, st.wifi == 'starti
 
 // --- Blocklist presets (daily auto-update built into a8 dns.rs) -------------------------------
 const ADBLOCK_PRESETS = [
+  ['AdGuard DNS Filter', 'https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt'],
   ['HaGeZi Light', 'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/light.txt'],
   ['HaGeZi Multi Normal', 'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/multi.txt'],
   ['OISD Small', 'https://small.oisd.nl/domainswild'],
@@ -359,23 +360,25 @@ const pages = {
   // === SERVICES ===
   dns: ['DNS & Adblock', async () => {
     st = await api('status');
+    const blockedList = await api('dnsblocked').catch(() => []);
     const cu = (cfg['dns.custom'] || '||').split('|'), m = field('dns.mode', 'Upstream DNS resolver', [['quad9', 'Quad9 (DoT, malware filtering)'], ['cloudflare', 'Cloudflare (DoT)'], ['google', 'Google (DoT)'], ['custom', 'Custom DNS / DoT'], ['isp', 'ISP DNS (unencrypted)']]);
     const c = h('div', {}, field('cip', 'Server IP', 'text', { value: cu[0] }), field('cn', 'TLS hostname (optional)', 'text', { value: cu[1], help: 'e.g. dns.example.net — leave empty for plain DNS.' }), field('cp', 'SPKI pin (optional)', 'text', { value: cu[2] }));
     const s = m.querySelector('select'), u = () => c.hidden = s.value != 'custom'; s.onchange = u; u();
     const urls = list('dns.list').map(x => x[1]).join('\n');
     const lines = (k, max) => v => { const w = v.split(/\s+/).filter(Boolean), o = {}; if (w.length > max) throw Error('Maximum ' + max + ' entries'); for (const x of list(k)) o[x[0]] = ''; w.forEach((x, i) => o[k + '.' + i] = x); return o; };
     const txt = k => list(k).map(x => x[1]).join('\n');
+    const allowed = new Set(list('dns.allow').map(x => x[1].toLowerCase()));
     const ds = st.dns;
     put(h('h1', {}, 'DNS & Adblock'),
       card('Adblock Status (built-in daily updater)', h('div', { class: 'wmeta' },
         h('span', {}, 'State: ', badge(cfg['dns.block'] == '1' ? (st.dns_ok ? 'ok' : 'warn') : 'idle', cfg['dns.block'] == '1' ? (st.dns_ok ? 'Active (updates daily)' : 'Enabled — awaiting sync') : 'Disabled')),
         ds && h('span', {}, 'Domains loaded: ', h('b', { class: 'mono' }, ds.names.toLocaleString())),
         ds && h('span', {}, 'Blocked / Total: ', h('b', { class: 'mono' }, ds.blocked + ' / ' + ds.total)),
-        h('span', {}, 'Limit: ', h('b', {}, 'Up to 4 lists / 150k domains (RAM-capped)')))),
+        h('span', {}, 'Formats: ', h('b', {}, 'AdGuard, ABP, Hosts, Domains')))),
       form('Upstream DNS (dnsmasq + DoT)', [m, c, field('dns.force', 'Intercept LAN port 53 (force router DNS)', 'check')], v => save({ ...(v['dns.mode'] == 'custom' ? { 'dns.custom': [v.cip, v.cn, v.cp].join('|') } : {}), 'dns.mode': v['dns.mode'], 'dns.force': v['dns.force'] })),
       form('Ad & Tracker Blocklists', [
         field('dns.block', 'Enable DNS adblocking', 'check'),
-        field('l', 'Blocklist URLs (HTTPS, max 4, updated every 24h)', 'area', { value: urls, help: 'One URL per line. Supports hosts and domain-list formats.' }),
+        field('l', 'Blocklist URLs (HTTPS, max 4, updated every 24h)', 'area', { value: urls, help: 'One URL per line. Supports AdGuard (||domain^), hosts, and plain domain lists.' }),
         h('div', { class: 'presets' }, ADBLOCK_PRESETS.map(([label, url]) => h('button', { type: 'button', class: 'plain sm', onclick: e => {
           const el = e.target.form.elements.l;
           const cur = el.value.split(/\s+/).filter(Boolean);
@@ -386,7 +389,20 @@ const pages = {
         } }, '+ ' + label))),
         field('d', 'Custom blacklist (block domains)', 'area', { value: txt('dns.deny'), help: 'One domain per line (includes subdomains).' }),
         field('a', 'Custom whitelist (never block)', 'area', { value: txt('dns.allow') })
-      ], v => save({ 'dns.block': v['dns.block'], ...lines('dns.list', 4)(v.l), ...lines('dns.deny', 64)(v.d), ...lines('dns.allow', 64)(v.a) })));
+      ], v => save({ 'dns.block': v['dns.block'], ...lines('dns.list', 4)(v.l), ...lines('dns.deny', 64)(v.d), ...lines('dns.allow', 64)(v.a) })),
+      card(h('span', { class: 'card-h' }, 'Recently Blocked Domains (last 50)', h('button', { type: 'button', class: 'plain sm', onclick: show }, 'Refresh')),
+        blockedList.length ? h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+          h('thead', {}, h('tr', {}, h('th', {}, 'Domain'), h('th', {}, 'Hits'), h('th', {}, 'Last Blocked'), h('th', {}, 'Whitelist'))),
+          h('tbody', {}, blockedList.map(x => h('tr', {},
+            h('td', { class: 'mono' }, x.domain),
+            h('td', { class: 'mono' }, x.count),
+            h('td', { class: 'soft' }, x.ts > 0 ? new Date(x.ts * 1000).toLocaleTimeString() : '–'),
+            h('td', {}, allowed.has(x.domain.toLowerCase()) ? badge('ok', 'Whitelisted') : h('button', { type: 'button', class: 'plain sm', onclick: async () => {
+              await api('dnsallow', { domain: x.domain });
+              await load();
+              note('Whitelisted ' + x.domain);
+              show();
+            } }, '+ Whitelist'))))))) : h('p', { class: 'help' }, 'No blocked DNS queries recorded yet.')));
   }],
 
   ddns: ['Dynamic DNS', async () => {

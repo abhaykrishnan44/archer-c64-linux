@@ -4,7 +4,7 @@
 //! need 500 KB instead of the many megabytes dnsmasq would use.
 use crate::sys::{self, IN, OUT, PollFd};
 use crate::tls::{Ctx, Tls};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Result, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -14,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub const CONF: &str = "/run/a8/dns.conf";
 pub const LIST: &str = "/run/dns/block";
+pub const BLOCKED_LOG: &str = "/run/dns/blocked";
+const BLOCKED_MAX: usize = 50;
 const HASH: usize = 5;
 
 #[derive(Clone, PartialEq)]
@@ -181,6 +183,8 @@ struct Fwd {
     up: usize,
     down_until: Instant,
     blocked: u64,
+    blocked_log: VecDeque<(u64, u32, String)>,
+    blocked_dirty: bool,
     total: u64,
     heard: Option<Instant>,
     own: Option<Vec<u8>>,
@@ -205,6 +209,8 @@ impl Fwd {
             up: 0,
             down_until: Instant::now(),
             blocked: 0,
+            blocked_log: VecDeque::new(),
+            blocked_dirty: false,
             total: 0,
             heard: None,
             own: None,
@@ -246,6 +252,21 @@ impl Fwd {
         self.total += 1;
         if self.blocked(&name) {
             self.blocked += 1;
+            let ts = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            if let Some(pos) = self.blocked_log.iter().position(|e| e.2 == name) {
+                let mut e = self.blocked_log.remove(pos).unwrap();
+                e.0 = ts;
+                e.1 = e.1.saturating_add(1);
+                self.blocked_log.push_front(e);
+            } else {
+                if self.blocked_log.len() >= BLOCKED_MAX {
+                    self.blocked_log.pop_back();
+                }
+                self.blocked_log.push_front((ts, 1, name.clone()));
+            }
+            self.blocked_dirty = true;
             let a = answer(&q, qlen, 3, false);
             return self.reply(from, a, qlen);
         }
@@ -448,6 +469,14 @@ impl Fwd {
                     .map_or(u32::MAX as u64, |t| t.elapsed().as_secs())
             ),
         );
+        if self.blocked_dirty {
+            self.blocked_dirty = false;
+            let mut s = String::new();
+            for (ts, cnt, dom) in &self.blocked_log {
+                s.push_str(&format!("{ts} {cnt} {dom}\n"));
+            }
+            let _ = fs::write(BLOCKED_LOG, s);
+        }
     }
     fn retry(&mut self) {
         let stuck = self
@@ -700,7 +729,18 @@ pub fn list_line(l: &str) -> Option<String> {
         return None;
     }
     let d = if let Some(r) = l.strip_prefix("||") {
-        r.strip_suffix('^')?
+        let (dom, rest) = r.split_once('^')?;
+        // Support AdGuard modifiers like $important / $third-party, skip rewrite/badfilter rules
+        if !rest.is_empty() {
+            if !rest.starts_with('$')
+                || rest.contains("badfilter")
+                || rest.contains("dnsrewrite")
+                || rest.contains("denyallow")
+            {
+                return None;
+            }
+        }
+        dom
     } else {
         let mut w = l.split_ascii_whitespace();
         let a = w.next()?;

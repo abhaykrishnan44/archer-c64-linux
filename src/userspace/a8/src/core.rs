@@ -2092,6 +2092,48 @@ impl Core {
             "session" => done(),
             "status" => ok(self.status()),
             "devices" => ok(self.devices()),
+            "dnsblocked" => {
+                let mut arr = Obj::arr();
+                for l in fs::read_to_string(crate::dns::BLOCKED_LOG)
+                    .unwrap_or_default()
+                    .lines()
+                {
+                    let mut p = l.split_ascii_whitespace();
+                    let (Some(ts), Some(cnt), Some(dom)) = (p.next(), p.next(), p.next()) else {
+                        continue;
+                    };
+                    let mut o = Obj::new();
+                    o.n("ts", ts.parse().unwrap_or(0))
+                        .n("count", cnt.parse().unwrap_or(1))
+                        .s("domain", dom);
+                    arr.item(&o.end());
+                }
+                ok(arr.end())
+            }
+            "dnsallow" => {
+                let dom = a("domain").trim().to_ascii_lowercase();
+                if let Err(e) = conf::check(&conf::T::Host, &dom) {
+                    return (err(400, e), None);
+                }
+                if self.c.list("dns.allow").any(|(_, v)| v.eq_ignore_ascii_case(&dom)) {
+                    return (done(), None);
+                }
+                let Some(slot) = (0..64)
+                    .map(|i| format!("dns.allow.{i}"))
+                    .find(|k| self.c.get(k).is_empty())
+                else {
+                    return (err(400, "whitelist is full (max 64 entries)"), None);
+                };
+                let mut n = self.c.clone();
+                if let Err(e) = change(&mut n, &slot, &dom) {
+                    return (e, None);
+                }
+                let r = self.commit(n);
+                if r.0 == 200 {
+                    self.dirty = true;
+                }
+                r
+            }
             "ddnsnow" => {
                 if !self.c.on("ddns.on") || self.c.get("ddns.url").is_empty() {
                     return (err(400, "enable DDNS and set an HTTPS update URL first"), None);
