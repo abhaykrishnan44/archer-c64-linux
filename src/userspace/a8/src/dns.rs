@@ -255,8 +255,9 @@ impl Fwd {
             let ts = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
-            if let Some(pos) = self.blocked_log.iter().position(|e| e.2 == name) {
-                let mut e = self.blocked_log.remove(pos).unwrap();
+            if let Some(pos) = self.blocked_log.iter().position(|e| e.2 == name)
+                && let Some(mut e) = self.blocked_log.remove(pos)
+            {
                 e.0 = ts;
                 e.1 = e.1.saturating_add(1);
                 self.blocked_log.push_front(e);

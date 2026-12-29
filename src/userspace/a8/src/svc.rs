@@ -633,7 +633,7 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
             c.get("wifi.sec"),
             c.on("wifi.hide"),
         );
-        if c.on("guest.on") {
+        if c.on("guest.on") && c.get("sys.mode") != "ap" {
             t += &format!(
                 "bss={d}-guest\nbridge=br-guest\nap_isolate=1\n{}",
                 bss(

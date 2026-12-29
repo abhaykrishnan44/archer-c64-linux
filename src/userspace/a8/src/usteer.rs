@@ -70,6 +70,7 @@ pub struct Usteer {
     seq: u32,
     sock: Option<UdpSocket>,
     last_send: Instant,
+    tx_buf: Vec<u8>,
     pub peers: Vec<PeerNode>,
 }
 
@@ -85,8 +86,13 @@ impl Usteer {
             seq: 0,
             sock: None,
             last_send: Instant::now() - Duration::from_secs(30),
+            tx_buf: Vec::with_capacity(512),
             peers: Vec::new(),
         }
+    }
+
+    pub fn send_due(&self, send_every: Duration) -> bool {
+        self.last_send.elapsed() >= send_every
     }
 
     pub fn stop(&mut self) {
@@ -104,24 +110,10 @@ impl Usteer {
         self.sock.as_ref()
     }
 
-    pub fn step(
-        &mut self,
-        bcast: Ipv4Addr,
-        nodes: &[LocalNode],
-        send_every: Duration,
-        peer_ttl: Duration,
-        ssid_filter: &str,
-    ) {
-        if self.id == 0
-            && let Some(n) = nodes.first()
-        {
-            let m = n.bssid;
-            self.id = u32::from_be_bytes([m[2], m[3], m[4], m[5]]) ^ 0x5553_5452;
-        }
+    pub fn poll(&mut self, peer_ttl: Duration, ssid_filter: &str) {
         if self.ensure_sock().is_none() {
             return;
         }
-        // 1. Drain incoming packets from peer OpenWrt usteerd nodes
         let mut buf = [0u8; 4096];
         let my_id = self.id;
         if let Some(s) = self.sock.as_ref() {
@@ -132,19 +124,31 @@ impl Usteer {
                 }
             }
         }
-        // 2. Expire stale peers
         self.peers.retain(|p| p.seen.elapsed() < peer_ttl);
-        // 3. Periodically broadcast our local AP nodes + stations
-        if !nodes.is_empty() && self.last_send.elapsed() >= send_every {
-            self.last_send = Instant::now();
-            self.seq = self.seq.wrapping_add(1);
-            let pkt = encode_apmsg(self.id, self.seq, nodes);
-            if let Some(s) = self.sock.as_ref() {
-                let _ = s.send_to(&pkt, SocketAddr::from((bcast, PORT)));
-                if bcast != Ipv4Addr::BROADCAST {
-                    let _ = s.send_to(&pkt, SocketAddr::from((Ipv4Addr::BROADCAST, PORT)));
-                }
-            }
+    }
+
+    pub fn broadcast(&mut self, bcast: Ipv4Addr, nodes: &[LocalNode]) {
+        if nodes.is_empty() {
+            return;
+        }
+        if self.id == 0
+            && let Some(n) = nodes.first()
+        {
+            let m = n.bssid;
+            self.id = u32::from_be_bytes([m[2], m[3], m[4], m[5]]) ^ 0x5553_5452;
+        }
+        if self.ensure_sock().is_none() {
+            return;
+        }
+        self.last_send = Instant::now();
+        self.seq = self.seq.wrapping_add(1);
+        encode_apmsg_into(&mut self.tx_buf, self.id, self.seq, nodes);
+        if let Some(s) = self.sock.as_ref()
+            && s.send_to(&self.tx_buf, SocketAddr::from((bcast, PORT)))
+                .is_err()
+            && bcast != Ipv4Addr::BROADCAST
+        {
+            let _ = s.send_to(&self.tx_buf, SocketAddr::from((Ipv4Addr::BROADCAST, PORT)));
         }
     }
 
@@ -255,7 +259,8 @@ fn push_str(out: &mut Vec<u8>, id: u8, s: &str) {
     push_attr(out, id, &b);
 }
 
-fn encode_apmsg(id: u32, seq: u32, nodes: &[LocalNode]) -> Vec<u8> {
+fn encode_apmsg_into(pkt: &mut Vec<u8>, id: u32, seq: u32, nodes: &[LocalNode]) {
+    pkt.clear();
     let mut root_body = Vec::with_capacity(256);
     push_u32(&mut root_body, APMSG_ID, id);
     push_u32(&mut root_body, APMSG_SEQ, seq);
@@ -289,10 +294,7 @@ fn encode_apmsg(id: u32, seq: u32, nodes: &[LocalNode]) -> Vec<u8> {
         push_attr(&mut nodes_body, 0, &nb);
     }
     push_attr(&mut root_body, APMSG_NODES, &nodes_body);
-
-    let mut pkt = Vec::with_capacity(4 + root_body.len());
-    push_attr(&mut pkt, 0, &root_body);
-    pkt
+    push_attr(pkt, 0, &root_body);
 }
 
 fn be_u32(b: &[u8]) -> u32 {

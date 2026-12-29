@@ -36,6 +36,27 @@ const WITH_PPPOE: bool = env_on(option_env!("A8_WITH_PPPOE"));
 const WITH_SSH: bool = env_on(option_env!("A8_WITH_SSH"));
 const WITH_IPV6: bool = env_on(option_env!("A8_WITH_IPV6"));
 const WITH_ROAMING: bool = env_on(option_env!("A8_WITH_ROAMING"));
+const PROF_KEYS: &[&str] = &[
+    "sys.mode",
+    "ap.proto",
+    "lan.ip",
+    "ap.gw",
+    "ap.dns",
+    "uplink.on",
+    "uplink.band",
+    "uplink.ssid",
+    "uplink.key",
+    "wifi.ssid",
+    "wifi.ssid5",
+    "wifi.key",
+    "wifi.sec",
+    "wifi.country",
+    "wifi.roam",
+    "wifi.md",
+    "wifi.ft_ds",
+    "wifi.usteer",
+    "wifi.usteer_ssid",
+];
 /// Seconds since 1970 when this firmware was built: the clock never starts earlier than this.
 fn built() -> i64 {
     option_env!("A8_BUILD_TIME")
@@ -743,7 +764,9 @@ impl Core {
             .ports
             .iter()
             .any(|p| links.iter().any(|l| l.name == *p && l.carrier));
-        let ready = run(self, "web") && run(self, "dnsmasq") && self.wifi != "starting";
+        let ready = run(self, "web")
+            && (self.ap_mode() || run(self, "dnsmasq"))
+            && self.wifi != "starting";
         let good = self.carrier && self.online();
         self.lamp(0, if ready { 1 } else { 3 });
         self.lamp(1, w2);
@@ -823,6 +846,14 @@ impl Core {
             self.usteer.stop();
             return;
         }
+        let send_every = Duration::from_millis(self.c.num("wifi.usteer_int").clamp(500, 30000) as u64);
+        let peer_ttl = Duration::from_secs(self.c.num("wifi.usteer_timeout").clamp(5, 120) as u64);
+        let ssid_filter = self.c.get("wifi.usteer_ssid").to_string();
+        self.usteer.poll(peer_ttl, &ssid_filter);
+        // Only run netlink link/station dumps when actually due to broadcast
+        if !self.usteer.send_due(send_every) {
+            return;
+        }
         let (ip, len) = self.v4.ip.unwrap_or_else(|| svc::lan(&self.c));
         let mask = conf::mask(len);
         let bcast = Ipv4Addr::from(u32::from(ip) | !mask);
@@ -860,11 +891,7 @@ impl Core {
                 stas,
             });
         }
-        let send_every = Duration::from_millis(self.c.num("wifi.usteer_int").clamp(500, 30000) as u64);
-        let peer_ttl = Duration::from_secs(self.c.num("wifi.usteer_timeout").clamp(5, 120) as u64);
-        let ssid_filter = self.c.get("wifi.usteer_ssid").to_string();
-        self.usteer
-            .step(bcast, &nodes, send_every, peer_ttl, &ssid_filter);
+        self.usteer.broadcast(bcast, &nodes);
     }
     fn listen(&mut self) {
         if !self.up() || self.v4.clash || self.later.is_some() {
@@ -1295,8 +1322,8 @@ impl Core {
         let vpn = c.on("vpn.on").then(|| ("wgvpn", c.on("vpn.all")));
         let mut offload: Vec<String> = self.ports.clone();
         offload.push(self.port().to_string());
-        // Shaping needs to see every packet, so the fast path is off while it is on.
-        if c.on("sqm.on") || wan == "ppp0" {
+        // Shaping needs to see every packet, so the fast path is off while it is on; Dumb AP doesn't route.
+        if self.ap_mode() || c.on("sqm.on") || wan == "ppp0" {
             offload.clear()
         }
         let f = nft::Fw {
@@ -1927,6 +1954,9 @@ impl Core {
         };
         if ch("sys.mode") || ch("ap.") {
             self.v4 = V4::default();
+            self.sig = [0; 4];
+            self.fence = None;
+            self.usteer.stop();
             let _ = self.base();
         }
         if ch("uplink.") {
@@ -2153,29 +2183,8 @@ impl Core {
                 if name.is_empty() || name.len() > 32 {
                     return (err(400, "profile name must be 1 to 32 characters"), None);
                 }
-                let keys = [
-                    "sys.mode",
-                    "ap.proto",
-                    "lan.ip",
-                    "ap.gw",
-                    "ap.dns",
-                    "uplink.on",
-                    "uplink.band",
-                    "uplink.ssid",
-                    "uplink.key",
-                    "wifi.ssid",
-                    "wifi.ssid5",
-                    "wifi.key",
-                    "wifi.sec",
-                    "wifi.country",
-                    "wifi.roam",
-                    "wifi.md",
-                    "wifi.ft_ds",
-                    "wifi.usteer",
-                    "wifi.usteer_ssid",
-                ];
                 let mut parts = vec![crate::svc::hexs(name)];
-                for k in keys {
+                for k in PROF_KEYS {
                     parts.push(crate::svc::hexs(self.c.get(k)));
                 }
                 let enc = parts.join(":");
@@ -2200,32 +2209,11 @@ impl Core {
                     return (err(404, "profile slot is empty"), None);
                 }
                 let parts: Vec<&str> = raw.split(':').collect();
-                let keys = [
-                    "sys.mode",
-                    "ap.proto",
-                    "lan.ip",
-                    "ap.gw",
-                    "ap.dns",
-                    "uplink.on",
-                    "uplink.band",
-                    "uplink.ssid",
-                    "uplink.key",
-                    "wifi.ssid",
-                    "wifi.ssid5",
-                    "wifi.key",
-                    "wifi.sec",
-                    "wifi.country",
-                    "wifi.roam",
-                    "wifi.md",
-                    "wifi.ft_ds",
-                    "wifi.usteer",
-                    "wifi.usteer_ssid",
-                ];
-                if parts.len() != keys.len() + 1 {
+                if parts.len() != PROF_KEYS.len() + 1 {
                     return (err(400, "saved profile format is invalid"), None);
                 }
                 let mut n = self.c.clone();
-                for (i, k) in keys.iter().enumerate() {
+                for (i, k) in PROF_KEYS.iter().enumerate() {
                     let Some(bytes) = crate::image::unhex(parts[i + 1]) else {
                         return (err(400, "saved profile is corrupted"), None);
                     };
