@@ -27,6 +27,8 @@ async function api(cmd, data, raw) {
   return j;
 }
 let cfg = null, st = {}, hello = {};
+const feat = () => hello.feat || { sqm: true, wg: true, pppoe: true, ssh: true, ipv6: true };
+const pageOk = k => k != 'vpn' || feat().wg;
 const load = async () => { cfg = await api('config') };
 const save = async (ch, msg) => { await api('set', ch); await load(); note(msg || 'Saved') };
 
@@ -224,15 +226,18 @@ const pages = {
     await draw(); timer = setInterval(() => draw().catch(() => {}), 5000);
   }],
   net: ['Internet', () => {
-    const p = field('wan.proto', 'Connection type', [['dhcp', 'Automatic (most providers)'], ['pppoe', 'PPPoE (user name and password)'], ['static', 'Fixed address']]);
-    const { wifi, ...g } = parts();
+    const f = feat();
+    const protos = [['dhcp', 'Automatic (most providers)'], f.pppoe && ['pppoe', 'PPPoE (user name and password)'], ['static', 'Fixed address']].filter(Boolean);
+    const p = field('wan.proto', 'Connection type', protos);
+    const { wifi, pppoe, ...g } = parts();
+    if (f.pppoe) g.pppoe = pppoe;
     const w = field('uplink.on', 'The internet comes from', [['0', 'The internet port (cable)'], ['1', 'Another Wi-Fi network']]);
     put(h('h1', {}, 'Internet'), settings('Source', pick(w, { 1: wifi }), 'Saved. The connection is being set up.'),
-      settings('Connection', [pick(p, g), field('wan.ip6', 'Use IPv6 if the provider offers it', 'check'),
+      settings('Connection', [pick(p, g), f.ipv6 && field('wan.ip6', 'Use IPv6 if the provider offers it', 'check'),
         h('details', {}, h('summary', {}, 'Advanced'), field('wan.vlan', 'VLAN number', 'num', { help: 'Only if your provider asks for it. 0 = none.' }), field('wan.mtu', 'Packet size (MTU)', 'num'), field('wan.mac', 'Hardware (MAC) address', 'text', { help: 'Leave empty for the router’s own.' }))]),
       form('Home network', [field('lan.ip', 'Router address', 'text', { help: 'With prefix length. After a change, open the page at the new address.' }), field('dhcp.on', 'Give addresses to devices automatically', 'check'), field('dhcp.first', 'First automatic address', 'num', { help: 'Last number, for example 100.' }), field('dhcp.count', 'How many', 'num')],
         async v => { const c = changed(v), m = c['lan.ip']; await save(c); if (m) moved(m) }),
-      settings('Smooth connection', [h('p', { class: 'help' }, 'Keeps video calls and games responsive while something else downloads. Enter about 90 % of your measured speed. Best up to roughly 100–200 Mbit/s on this router (not yet measured on hardware).'), field('sqm.on', 'On', 'check'), field('sqm.down', 'Download in kbit/s', 'num'), field('sqm.up', 'Upload in kbit/s', 'num')]));
+      f.sqm && settings('Smooth connection', [h('p', { class: 'help' }, 'Keeps video calls and games responsive while something else downloads. Enter about 90 % of your measured speed. Best up to roughly 100–200 Mbit/s on this router (not yet measured on hardware).'), field('sqm.on', 'On', 'check'), field('sqm.down', 'Download in kbit/s', 'num'), field('sqm.up', 'Upload in kbit/s', 'num')]));
   }],
   wifi: ['Wi-Fi', async () => {
     st = await api('status');
@@ -295,7 +300,7 @@ const pages = {
       inner(f(p, r), async v => { await save({ [key]: mk(v) }); show() }, r && h('button', { type: 'button', class: 'danger', onclick: async () => { await save({ [key]: '' }); show() } }, 'Delete'))) }));
     put(h('h1', {}, 'Firewall'), h('p', {}, 'Everything coming in from the internet is refused unless you open it here.'),
       rules('fwd', 'Port forwards', 'Lets the internet reach one device at home.', (p, r) => [field('on', 'On', 'check', { value: r ? p[0] : '1' }), field('n', 'Name', 'text', { value: p[1], max: 32 }), field('p', 'Protocol', pr, { value: p[2] || 'tcp' }), field('o', 'Port from outside', 'text', { value: p[3], help: 'One port, or a range like 5000-5010.' }), field('i', 'Device address', 'text', { value: p[4], hint: cfg['lan.ip'].replace(/\d+\/.*/, '20') }), field('t', 'Port on the device', 'num', { value: p[5] && p[5] != '0' ? p[5] : '', help: 'Empty = same port.' })], p => p[2] + ' ' + p[3] + ' to ' + p[4], v => [v.on, v.n, v.p, v.o, v.i, v.t || '0'].join('|')),
-      rules('hole', 'IPv6 openings', 'IPv6 devices have their own address; this opens a port to one of them.', (p, r) => [field('on', 'On', 'check', { value: r ? p[0] : '1' }), field('n', 'Name', 'text', { value: p[1], max: 32 }), field('p', 'Protocol', pr, { value: p[2] || 'tcp' }), field('o', 'Port', 'text', { value: p[3] }), field('i', 'Device IPv6 address', 'text', { value: p[4] })], p => p[2] + ' ' + p[3] + ' to ' + p[4], v => [v.on, v.n, v.p, v.o, v.i].join('|')),
+      feat().ipv6 && rules('hole', 'IPv6 openings', 'IPv6 devices have their own address; this opens a port to one of them.', (p, r) => [field('on', 'On', 'check', { value: r ? p[0] : '1' }), field('n', 'Name', 'text', { value: p[1], max: 32 }), field('p', 'Protocol', pr, { value: p[2] || 'tcp' }), field('o', 'Port', 'text', { value: p[3] }), field('i', 'Device IPv6 address', 'text', { value: p[4] })], p => p[2] + ' ' + p[3] + ' to ' + p[4], v => [v.on, v.n, v.p, v.o, v.i].join('|')),
       settings('Other', [field('fw.ping', 'Answer pings from the internet', 'check')]));
   }],
   sys: ['System', async () => {
@@ -312,8 +317,8 @@ const pages = {
       }, 'Upload and check'),
       form('Backup', [h('p', { class: 'help' }, 'The file contains every setting and is encrypted with this password.'), field('password', 'Backup password', 'pass', { value: '', auto: 'new-password' })], async v => file('router-backup.txt', (await api('backup', v)).data), 'Save backup'),
       form('Restore', [h('label', { for: 'bk' }, 'Backup file'), h('input', { type: 'file', id: 'bk' }), field('password', 'Backup password', 'pass', { value: '' })], async (v, f) => { const x = f.querySelector('#bk').files[0]; if (!x) throw Error('Choose a file first'); if (x.size > 6e4) throw Error('That is not a backup file'); await api('restore', { ...v, data: await x.text() }); wait('Settings restored.') }, 'Restore'),
-      form('SSH', [h('p', { class: 'help' }, 'For experts. Only from the home network and through the management tunnel, keys only, user root.'), field('ssh.on', 'On', 'check'), field('k', 'Public keys', 'area', { value: list('ssh.key').map(x => x[1]).join('\n'), help: 'One per line, up to 4.' })], v => { const o = { 'ssh.on': v['ssh.on'] }; for (const x of list('ssh.key')) o[x[0]] = ''; v.k.split('\n').map(x => x.trim()).filter(Boolean).forEach((x, i) => o['ssh.key.' + i] = x); return save(o) }),
-      form('Management from far away', [h('p', { class: 'help' }, 'The router calls a server of yours. From there you can log in over SSH and install new firmware, wherever the router is. No home traffic goes that way, and the server cannot reach your devices.'), m && h('p', { class: live ? 'good' : 'err' }, live ? 'Connected' : 'No answer from the server yet'),
+      feat().ssh && form('SSH', [h('p', { class: 'help' }, 'For experts. Only from the home network and through the management tunnel, keys only, user root.'), field('ssh.on', 'On', 'check'), field('k', 'Public keys', 'area', { value: list('ssh.key').map(x => x[1]).join('\n'), help: 'One per line, up to 4.' })], v => { const o = { 'ssh.on': v['ssh.on'] }; for (const x of list('ssh.key')) o[x[0]] = ''; v.k.split('\n').map(x => x.trim()).filter(Boolean).forEach((x, i) => o['ssh.key.' + i] = x); return save(o) }),
+      feat().wg && form('Management from far away', [h('p', { class: 'help' }, 'The router calls a server of yours. From there you can log in over SSH and install new firmware, wherever the router is. No home traffic goes that way, and the server cannot reach your devices.'), m && h('p', { class: live ? 'good' : 'err' }, live ? 'Connected' : 'No answer from the server yet'),
         field('mgmt.on', 'On', 'check'), field('mgmt.host', 'Server address and port', 'text', { hint: '203.0.113.5:51821', help: 'Numbers, not a name, so that it also works when name lookups do not.' }), field('t', cfg['mgmt.peer'] ? 'Replace the connection text' : 'Connection text', 'area', { value: '', help: TUN })],
         async v => { await save({ ...tunnel(v.t, v['mgmt.host']), 'mgmt.on': v['mgmt.on'] }); show() }),
       form('Start over', [h('p', { class: 'help' }, 'Erases every setting.'), field('password', 'Admin password', 'pass', { value: '', auto: 'current-password' })], async v => { if (ask('Erase all settings?')) { await api('factory', v); wait('Erasing settings.') } }, 'Factory reset', h('button', { type: 'button', class: 'plain', onclick: async () => { if (ask('Restart the router?')) { await api('reboot'); wait('Restarting.') } } }, 'Restart only')),
@@ -373,28 +378,32 @@ function qr(text) {
 // --- start --------------------------------------------------------------------------------------
 async function show() {
   clearInterval(timer); last = null;
-  const k = location.hash.slice(1), p = pages[k] ? k : 'home';
+  const k = location.hash.slice(1), p = pages[k] && pageOk(k) ? k : 'home';
   for (const a of $('nav').children) a.getAttribute('href') == '#' + p ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   document.title = pages[p][0] + ' – ' + hello.name;
   try { await pages[p][1]() } catch (e) { if (cfg) put(h('p', { class: 'msg bad', role: 'alert' }, e.message), h('button', { onclick: show }, 'Try again')) }
 }
-const enter = async () => { await load(); st = await api('status'); $('top').hidden = $('nav').hidden = false; $('name').textContent = hello.name = cfg['sys.name']; await show(); $('main').focus() };
+const renderNav = () => $('nav').replaceChildren(...Object.entries(pages).filter(([k]) => pageOk(k)).map(([k, p]) => h('a', { href: '#' + k }, p[0])));
+const enter = async () => { await load(); st = await api('status'); renderNav(); $('top').hidden = $('nav').hidden = false; $('name').textContent = hello.name = cfg['sys.name']; await show(); $('main').focus() };
 function login() {
   clearInterval(timer); $('top').hidden = $('nav').hidden = true;
   put(h('h1', {}, hello.name), form('Log in', [field('user', 'User name', 'text', { value: '', max: 32, auto: 'username' }), field('password', 'Password', 'pass', { value: '', auto: 'current-password' })], async v => { await api('login', v); hello.user = v.user; await enter() }, 'Log in'));
   $('main').querySelector('input').focus();
 }
 function setup() {
-  const src = field('src', 'The internet comes from', [['dhcp', 'Cable (most places)'], ['pppoe', 'Cable with PPPoE login'], ['static', 'Cable with a fixed address'], ['wifi', 'Another Wi-Fi network']], { value: 'dhcp', help: 'The cable goes into the internet port of this router.' });
+  const f = feat();
+  const srcs = [['dhcp', 'Cable (most places)'], f.pppoe && ['pppoe', 'Cable with PPPoE login'], ['static', 'Cable with a fixed address'], ['wifi', 'Another Wi-Fi network']].filter(Boolean);
+  const src = field('src', 'The internet comes from', srcs, { value: 'dhcp', help: 'The cable goes into the internet port of this router.' });
   const far = field('far', 'Let me manage this router from far away', 'check', { value: '0', help: 'Optional. Needs a server of your own. It can also be set up later on the System page.' }), t = h('div', { hidden: true }, field('text', 'Connection text', 'area', { value: '', help: TUN }), field('host', 'Server address and port', 'text', { value: '', hint: '203.0.113.5:51821', help: 'Only if it is not the one in the text.' }));
   far.querySelector('input').onchange = e => t.hidden = !e.target.checked;
   const part = (title, ...f) => h('fieldset', {}, h('legend', {}, title), f);
+  const setupParts = parts(); if (!f.pppoe) delete setupParts.pppoe;
   put(h('h1', {}, 'Welcome'), h('p', {}, 'Internet sharing stays off until you have chosen your own passwords. This takes a minute. Everything can be changed later.'),
     form('Set up your router', [
       part('1. Your login for this page', field('user', 'User name', 'text', { value: 'admin', max: 32, auto: 'username' }), field('password', 'Password', 'pass', { value: '', auto: 'new-password', help: 'At least 10 characters. Three or four random words work well. Write it down.' }), field('again', 'The same again', 'pass', { value: '', auto: 'new-password' })),
-      part('2. Internet', pick(src, parts())),
+      part('2. Internet', pick(src, setupParts)),
       part('3. Your own Wi-Fi', field('ssid', 'Wi-Fi name', 'text', { value: '', max: 32, hint: 'A8' }), field('key', 'Wi-Fi password', 'pass', { value: '', max: 63, auto: 'new-password', help: 'At least 8 characters, different from the password above.' })),
-      part('4. Management from far away', far, t)],
+      f.wg && part('4. Management from far away', far, t)],
       async v => {
         if (v.password != v.again) throw Error('The two passwords for this page are not the same');
         const of = p => Object.fromEntries(Object.entries(v).filter(([k, x]) => k.startsWith(p) && x));
@@ -410,7 +419,7 @@ async function start() {
   document.title = hello.name;
   if (!hello.setup) setup(); else if (hello.in) enter(); else login();
 }
-$('nav').append(...Object.entries(pages).map(([k, p]) => h('a', { href: '#' + k }, p[0])));
+renderNav();
 $('out').onclick = async () => { await api('logout').catch(() => { }); cfg = null; hist = []; devs = []; login() };
 onhashchange = () => { if (cfg) show() };
 start();

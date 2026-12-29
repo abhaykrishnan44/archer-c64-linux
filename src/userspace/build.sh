@@ -147,7 +147,11 @@ vs(){ # library-archive-or-so, wanted list on stdin -> version script with only 
 	$HOST-nm ${2:-} --defined-only $1 2>/dev/null | awk 'NF==3{print $3}' | sort -u > $B/have.$$; echo '{ global:'; sort -u | comm -12 - $B/have.$$ | sed 's/$/;/'; echo 'local: *; };'; rm -f $B/have.$$
 }
 trim_libs(){ # relink both shared libraries with only what our programs use
-	cd $B/obj-musl; local BIN="$O/a8 $O/busybox $O/dnsmasq $O/dropbearmulti $O/hostapd $O/wpa_supplicant $O/odhcp6c $O/pppd $O/pppoe.so"
+	cd $B/obj-musl
+	local BIN="$O/a8 $O/busybox $O/dnsmasq $O/hostapd $O/wpa_supplicant"
+	[ "${A8_WITH_SSH:-1}" = 0 ] || BIN="$BIN $O/dropbearmulti"
+	[ "${A8_WITH_IPV6:-1}" = 0 ] || BIN="$BIN $O/odhcp6c"
+	[ "${A8_WITH_PPPOE:-1}" = 0 ] || BIN="$BIN $O/pppd $O/pppoe.so"
 	need $O/a8 $O/hostapd $O/wpa_supplicant | vs $SR/lib/libwolfssl.a > $B/wolf.map
 	link_wolf $B/wolf.map $B/libwolfssl.linked; fin $B/libwolfssl.linked libwolfssl.so
 	[ -f $B/libc.full ] || cp lib/libc.so $B/libc.full

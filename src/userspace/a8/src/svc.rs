@@ -221,8 +221,6 @@ pub fn hexs(s: &str) -> String {
         o
     })
 }
-/// The radio is only used under the US rules. This is not a setting on purpose.
-pub const COUNTRY: &str = "US";
 pub struct Wan<'a> {
     pub dns: &'a [IpAddr],
 }
@@ -406,7 +404,7 @@ pub fn wan(c: &Conf, phys: &str, mtu: u32) -> Option<Spec> {
             ],
             vec![],
         )),
-        "pppoe" => {
+        "pppoe" if !matches!(option_env!("A8_WITH_PPPOE"), Some("0")) => {
             let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
             let t = format!(
                 "plugin pppoe.so\nnic-{phys}\nifname ppp0\nnodetach\nnologfd\nnoipdefault\nnodefaultroute\nusepeerdns\nhide-password\nnoauth\npersist\nmaxfail 0\nholdoff 5\nlcp-echo-interval 20\nlcp-echo-failure 5\nmtu {m}\nmru {m}\nuser \"{}\"\npassword \"{}\"\nip-up-script /sbin/a8-ppp-up\nip-down-script /sbin/a8-ppp-down\n{}",

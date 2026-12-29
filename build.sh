@@ -11,10 +11,10 @@ box(){ sh $K "$@"; }
 firmware(){
 	if [ -f stock/fw.zip ]; then box python3 -I /w/src/wifi/tools/extract-wifi-blobs.py /w/stock/fw.zip /w/build/wifi-a8/fwroot/mediatek; box python3 -I /w/src/boot/tools/unpack-stock.py /w/stock/fw.zip /w/stock
 	else echo "note: no stock/fw.zip, so this image will have no Wi-Fi"; fi; }
-kernel(){ box sh /w/src/kernel/build.sh rel base net pppoe wireguard sqm wifi zram crashlog speed; }
+kernel(){ box sh /w/src/kernel/build.sh rel ${KERNEL_FRAGS:-base net pppoe wireguard sqm wifi zram crashlog speed}; }
 stub(){ box make -s -C /w/src/boot/stub; box sh /w/src/kernel/diag/build-stub.sh; }
 userspace(){ (cd src/userspace; if [ -f ../../build/userspace/out/pppd ]; then ./rk env A8_VERSION="$V" ./build.sh a8 rootfs; else ./rk env A8_VERSION="$V" ./build.sh; fi); }
-pack(){ OUT="build/out/a8-router-${V}.bin"; if [ -e "$OUT" ] && [ "${OVERWRITE:-0}" != "1" ]; then echo "refusing to overwrite $OUT (bump A8_VERSION or set OVERWRITE=1)"; exit 1; fi; KERNEL=rel box sh /w/src/kernel/diag/pack-router.sh -daily /w/build/userspace/out/root.squashfs "/w/$OUT"; }
+pack(){ OUT="build/out/a8-router-${V}.bin"; if [ -e "$OUT" ] && [ "${OVERWRITE:-0}" != "1" ]; then echo "refusing to overwrite $OUT (bump A8_VERSION or set OVERWRITE=1)"; exit 1; fi; KERNEL=rel box sh /w/src/kernel/diag/pack-router.sh -daily /w/build/userspace/out/root.squashfs "/w/$OUT"; (cd build/out && { command -v shasum >/dev/null && shasum -a 256 "$(basename "$OUT")" || sha256sum "$(basename "$OUT")"; } > "$(basename "$OUT").sha256"); }
 diag(){
 	[ -f stock/ex/00000d4.bin ] || firmware; [ -f stock/ex/00000d4.bin ] || { echo "the diagnostic image needs stock/fw.zip"; exit 1; }
 	stub; DIAG=1 box sh /w/src/kernel/backup/build.sh; DIAG=0 box sh /w/src/kernel/backup/pack.sh; }

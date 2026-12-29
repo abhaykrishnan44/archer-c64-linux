@@ -3,11 +3,19 @@
 # Assemble the root filesystem and its squashfs. Runs in the build container, as an ordinary user.
 set -euo pipefail
 S=/w/src/userspace; B=/w/build/userspace; O=$B/out; R=$B/rootfs
-rm -rf $R; mkdir -p $R/{bin,sbin,lib,usr/lib/pppd,etc/ppp,dev,proc,sys,run,mnt}
-cp $O/busybox $R/bin/; cp $O/a8 $O/dnsmasq $O/hostapd $O/wpa_supplicant $O/odhcp6c $O/pppd $R/sbin/; cp $O/dropbearmulti $R/sbin/dropbear; ln -s dropbear $R/sbin/dropbearkey
-cp $O/pppoe.so $R/usr/lib/pppd/; cp $O/libc.so $O/libwolfssl.so $R/lib/; ln -s libc.so $R/lib/ld-musl-arm.so.1
+W_PPPOE=${A8_WITH_PPPOE:-1}; W_SSH=${A8_WITH_SSH:-1}; W_IPV6=${A8_WITH_IPV6:-1}
+rm -rf $R; mkdir -p $R/{bin,sbin,lib,dev,proc,sys,run,mnt}
+cp $O/busybox $R/bin/; cp $O/a8 $O/dnsmasq $O/hostapd $O/wpa_supplicant $R/sbin/
+[ "$W_IPV6" = 0 ] || cp $O/odhcp6c $R/sbin/
+if [ "$W_PPPOE" != 0 ]; then mkdir -p $R/{usr/lib/pppd,etc/ppp}; cp $O/pppd $R/sbin/; cp $O/pppoe.so $R/usr/lib/pppd/; fi
+if [ "$W_SSH" != 0 ]; then cp $O/dropbearmulti $R/sbin/dropbear; ln -s dropbear $R/sbin/dropbearkey; fi
+cp $O/libc.so $O/libwolfssl.so $R/lib/; ln -s libc.so $R/lib/ld-musl-arm.so.1
 for a in $(qemu-arm-static -L $B/sysroot $O/busybox --list); do [ $a = busybox ] || ln -s busybox $R/bin/$a; done
-for h in dhcp4 dhcp6 ppp-up ppp-down ppp-up6; do ln -s a8 $R/sbin/a8-$h; done
+HOOKS="dhcp4"
+[ "$W_IPV6" = 0 ] || HOOKS="$HOOKS dhcp6"
+[ "$W_PPPOE" = 0 ] || HOOKS="$HOOKS ppp-up ppp-down"
+[ "$W_PPPOE" = 0 ] || [ "$W_IPV6" = 0 ] || HOOKS="$HOOKS ppp-up6"
+for h in $HOOKS; do ln -s a8 $R/sbin/a8-$h; done
 ln -s a8 $R/sbin/init; ln -s run/tmp $R/tmp; ln -s run/root $R/root; ln -s run $R/var
 mkdir -p $R/lib/firmware; cp $B/regdb/regulatory.db $R/lib/firmware/
 # Radio firmware: extracted by you from your own TP-Link download, never part of the sources.

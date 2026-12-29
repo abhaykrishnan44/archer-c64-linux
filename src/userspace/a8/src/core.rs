@@ -24,6 +24,11 @@ const VERSION: &str = match option_env!("A8_VERSION") {
     Some(v) => v,
     None => "dev",
 };
+const WITH_SQM: bool = !matches!(option_env!("A8_WITH_SQM"), Some("0"));
+const WITH_WG: bool = !matches!(option_env!("A8_WITH_WG"), Some("0"));
+const WITH_PPPOE: bool = !matches!(option_env!("A8_WITH_PPPOE"), Some("0"));
+const WITH_SSH: bool = !matches!(option_env!("A8_WITH_SSH"), Some("0"));
+const WITH_IPV6: bool = !matches!(option_env!("A8_WITH_IPV6"), Some("0"));
 /// Seconds since 1970 when this firmware was built: the clock never starts earlier than this.
 fn built() -> i64 {
     option_env!("A8_BUILD_TIME")
@@ -1288,7 +1293,9 @@ impl Core {
                 &hex(&self.mac[4..]),
             ))
         }
-        want.extend(svc::dropbear(c));
+        if WITH_SSH {
+            want.extend(svc::dropbear(c));
+        }
         let pipe = &self.pipe;
         svc::reconcile(&mut self.run, want, &|| {
             pipe.as_ref()
@@ -1309,7 +1316,7 @@ impl Core {
             })
             .collect();
         let s = sig(&(list, self.vpn_ep));
-        if s != self.sig[1] {
+        if WITH_WG && s != self.sig[1] {
             self.sig[1] = s;
             if let Err(e) = self.wireguard(&c) {
                 self.logs(&format!("WireGuard: {e}"));
@@ -1321,7 +1328,7 @@ impl Core {
             .link(self.wan().to_string().as_str())
             .map(|l| l.idx);
         let s = sig(&(c.on("sqm.on"), c.num("sqm.down"), c.num("sqm.up"), link));
-        if s != self.sig[2] {
+        if WITH_SQM && s != self.sig[2] {
             self.sig[2] = s;
             let (d, u) = if c.on("sqm.on") {
                 (c.num("sqm.down"), c.num("sqm.up"))
@@ -1337,6 +1344,9 @@ impl Core {
     }
     /// The owner's tunnel. It exists before SSH starts, which listens on its address. No name lookup, no VPN in between.
     fn mgmt(&mut self, c: &Conf) -> Result<()> {
+        if !WITH_WG {
+            return Ok(());
+        }
         let on = c.on("mgmt.on") && self.ready();
         let s = sig(&(
             on,
@@ -1893,11 +1903,18 @@ impl Core {
                 if inside {
                     o.s("user", self.c.get("admin.name"));
                 }
+                let mut f = Obj::new();
+                f.b("sqm", WITH_SQM)
+                    .b("wg", WITH_WG)
+                    .b("pppoe", WITH_PPPOE)
+                    .b("ssh", WITH_SSH)
+                    .b("ipv6", WITH_IPV6);
                 o.b("setup", self.ready())
                     .b("in", inside)
                     .s("name", self.c.get("sys.name"))
                     .s("version", VERSION)
-                    .b("pin", self.pin.is_some());
+                    .b("pin", self.pin.is_some())
+                    .raw("feat", &f.end());
                 ok(o.end())
             }
             "login" => {
