@@ -1,17 +1,19 @@
-# Open Linux firmware for the TP-Link Archer A8 v1.6 (MT7626)
+# Open Linux firmware for the TP-Link Archer C64 v1.0 & Archer A8 v1.6 (MT7626)
 
-A small router firmware for one inexpensive router: Linux 6.12 with drivers for the MediaTek MT7626 chip, including its built-in Wi-Fi, and a complete router system that fits into 4 MiB of flash and 32 MiB of memory.
+> **Fork notice:** [`archer-c64-linux`](https://github.com/abhaykrishnan44/archer-c64-linux) extends upstream [`pueblointernetpublishingllc/archer-a8-linux`](https://github.com/pueblointernetpublishingllc/archer-a8-linux) on branch **`c64`** with **Archer C64(US) Ver:1.0** support, the EON `en25qh32` `SECT_4K` flash fix (patch `0063`), Dumb AP / Router mode switching, 802.11r/k/v roaming, native `usteer` UDP peer sync, Country selector + STA-only DFS uplink, an OpenWrt-style Status Overview dashboard, ARM64 Mac builds, and `build-custom.sh`. See **[C64.md](C64.md)** for C64-specific setup and build flags.
+
+A small router firmware for one inexpensive router platform: Linux 6.12 with drivers for the MediaTek MT7626 chip, including its built-in Wi-Fi, and a complete router system that fits into 4 MiB of flash and 32 MiB of memory.
 
 **This is an experiment, not a product. Read the next section before you do anything with it.**
 
 ## Warnings
 
 - **It can make your router unusable.** Writing firmware always can. If the boot area or the radio calibration of your unit is lost, no download brings it back.
-- **It has run on one single router**: an Archer A8 v1.6, US version. Nobody has tried it on another unit, another version, the EU version, or a sibling such as the Archer C6 v4 or C80.
+- **It has run on two router units**: an upstream Archer A8 v1.6 (US) and a fork-tested **Archer C64(US) v1.0** (EON `en25qh32` flash). Nobody has tried it on other hardware revisions, the EU version, or siblings such as the Archer C6 v4 or C80.
 - **It is not from TP-Link or MediaTek**, and neither has anything to do with it. "TP-Link" and "Archer" are used only to say which device this is about. Installing it may end your warranty.
 - **There is no support and no warranty of any kind.** The code is published as it is. See the licences for the full wording.
 - **Security has not been reviewed by anyone independent.** Do not rely on it to protect something important.
-- **United States only.** The country is fixed in the code and is not a setting. The firmware offers only the US channels 1-11, 36-48 and 149-165 and uses the power values that the factory measured for the unit. Following the radio rules is your responsibility.
+- **Country rules (fork branch `c64`):** Upstream defaults to US only. Branch `c64` adds a `wifi.country` selector (`US`, `IN`, `DE`, `GB`, `CA`, `AU`, `JP`) and allows **client/repeater uplink (STA) only** to join country-allowed DFS channels (`52–144`). Own AP mode stays strictly non-DFS (`36–48`, `149–165`). Following the radio rules in your country is your responsibility.
 
 ## What is here, and what is not
 
@@ -49,12 +51,21 @@ Speeds are single measurements in one home. Yours will differ.
 - Once in about 38 starts, the router's own 5 GHz network sent no broadcasts until it was switched off and on. The cause is not known.
 - The speed towards a client on the router's own 5 GHz network was uneven after one start.
 - No hardware acceleration: the one processor core moves every packet. That is what limits downloads.
-- No radar detection, so the 5 GHz channels 52-144 are refused.
+- No radar detection, so AP mode refuses the 5 GHz DFS channels 52-144 (on branch `c64`, STA/repeater uplink may join DFS channels allowed by the selected country).
 - The rest is in [docs/](docs/).
 
 ## Building and installing
 
-[docs/building.md](docs/building.md) has the steps. In short: `./setup.sh`, put TP-Link's download at `stock/fw.zip`, `./build.sh`.
+[docs/building.md](docs/building.md) and **[C64.md](C64.md)** have the steps. In short:
+
+```bash
+git clone -b c64 https://github.com/abhaykrishnan44/archer-c64-linux.git
+cd archer-c64-linux
+./setup.sh
+# put TP-Link's stock A8 v1 240812 zip at stock/fw.zip
+./build-custom.sh          # full image -> build/out/a8-router-<ver>-full.bin
+./build-custom.sh --slim   # drops SQM, WireGuard, PPPoE
+```
 
 **Before the first installation, read [docs/boot.md](docs/boot.md) to the end.** It explains how to save the whole flash of your unit first, and how to get back to TP-Link's firmware.
 
@@ -62,7 +73,9 @@ Speeds are single measurements in one home. Yours will differ.
 
 | | |
 |---|---|
-| `src/kernel/` | 62 patches for Linux 6.12.113, configurations, diagnostic image, tests |
+| `C64.md` | Archer C64 v1.0 notes, Dumb AP / 802.11r/k/v / `usteer`, and `build-custom.sh` flags |
+| `build-custom.sh` | feature-toggle builder (`--sqm`, `--wireguard`, `--pppoe`, `--zram`, `--crashlog`, `--ssh`, `--roaming`, `--slim`, `--dry-run`) |
+| `src/kernel/` | 63 patches for Linux 6.12.113 (incl. `0063` for EON `en25qh32` `SECT_4K`), configurations, diagnostic image, tests |
 | `src/boot/` | boot stub, the tool that packs an image, tests with a virtual router |
 | `src/userspace/` | the router system: program `a8` (Rust), web page, build scripts, test lab |
 | `src/wifi/` | script that takes the radio software out of TP-Link's download, radio stand-in for tests |
