@@ -24,12 +24,18 @@ const VERSION: &str = match option_env!("A8_VERSION") {
     Some(v) => v,
     None => "dev",
 };
-const WITH_SQM: bool = !matches!(option_env!("A8_WITH_SQM"), Some("0"));
-const WITH_WG: bool = !matches!(option_env!("A8_WITH_WG"), Some("0"));
-const WITH_PPPOE: bool = !matches!(option_env!("A8_WITH_PPPOE"), Some("0"));
-const WITH_SSH: bool = !matches!(option_env!("A8_WITH_SSH"), Some("0"));
-const WITH_IPV6: bool = !matches!(option_env!("A8_WITH_IPV6"), Some("0"));
-const WITH_ROAMING: bool = !matches!(option_env!("A8_WITH_ROAMING"), Some("0"));
+const fn env_on(v: Option<&'static str>) -> bool {
+    match v {
+        Some(s) => !matches!(s.as_bytes(), b"0"),
+        None => true,
+    }
+}
+const WITH_SQM: bool = env_on(option_env!("A8_WITH_SQM"));
+const WITH_WG: bool = env_on(option_env!("A8_WITH_WG"));
+const WITH_PPPOE: bool = env_on(option_env!("A8_WITH_PPPOE"));
+const WITH_SSH: bool = env_on(option_env!("A8_WITH_SSH"));
+const WITH_IPV6: bool = env_on(option_env!("A8_WITH_IPV6"));
+const WITH_ROAMING: bool = env_on(option_env!("A8_WITH_ROAMING"));
 /// Seconds since 1970 when this firmware was built: the clock never starts earlier than this.
 fn built() -> i64 {
     option_env!("A8_BUILD_TIME")

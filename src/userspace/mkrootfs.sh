@@ -4,7 +4,7 @@
 set -euo pipefail
 S=/w/src/userspace; B=/w/build/userspace; O=$B/out; R=$B/rootfs
 W_PPPOE=${A8_WITH_PPPOE:-1}; W_SSH=${A8_WITH_SSH:-1}; W_IPV6=${A8_WITH_IPV6:-1}
-rm -rf $R; mkdir -p $R/{bin,sbin,lib,dev,proc,sys,run,mnt}
+rm -rf $R; mkdir -p $R/{bin,sbin,lib,etc,dev,proc,sys,run,mnt}
 cp $O/busybox $R/bin/; cp $O/a8 $O/dnsmasq $O/hostapd $O/wpa_supplicant $R/sbin/
 [ "$W_IPV6" = 0 ] || cp $O/odhcp6c $R/sbin/
 if [ "$W_PPPOE" != 0 ]; then mkdir -p $R/{usr/lib/pppd,etc/ppp}; cp $O/pppd $R/sbin/; cp $O/pppoe.so $R/usr/lib/pppd/; fi

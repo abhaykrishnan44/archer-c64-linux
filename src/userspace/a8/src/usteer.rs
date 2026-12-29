@@ -119,10 +119,11 @@ impl Usteer {
         }
         // 1. Drain incoming packets from peer OpenWrt usteerd nodes
         let mut buf = [0u8; 4096];
+        let my_id = self.id;
         if let Some(s) = self.sock.as_ref() {
             for _ in 0..16 {
                 match s.recv_from(&mut buf) {
-                    Ok((n, _)) => self.handle(&buf[..n]),
+                    Ok((n, _)) => Self::handle_into(&mut self.peers, my_id, &buf[..n]),
                     Err(_) => break,
                 }
             }
@@ -143,7 +144,7 @@ impl Usteer {
         }
     }
 
-    fn handle(&mut self, data: &[u8]) {
+    fn handle_into(peers: &mut Vec<PeerNode>, my_id: u32, data: &[u8]) {
         let Some((root_id, root_body)) = parse_attr(data).map(|(i, b, _)| (i, b)) else {
             return;
         };
@@ -159,7 +160,7 @@ impl Usteer {
                 _ => {}
             }
         }
-        if host_id == 0 || host_id == self.id {
+        if host_id == 0 || host_id == my_id {
             return;
         }
         for (_, node_body) in iter_attrs(nodes_buf) {
@@ -189,10 +190,10 @@ impl Usteer {
             if p.bssid == [0; 6] {
                 continue;
             }
-            if let Some(ex) = self.peers.iter_mut().find(|x| x.bssid == p.bssid) {
+            if let Some(ex) = peers.iter_mut().find(|x| x.bssid == p.bssid) {
                 *ex = p;
-            } else if self.peers.len() < MAX_PEERS {
-                self.peers.push(p);
+            } else if peers.len() < MAX_PEERS {
+                peers.push(p);
             }
         }
     }

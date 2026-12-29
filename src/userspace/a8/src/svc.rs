@@ -486,7 +486,7 @@ pub struct Radio {
 }
 impl Radio {
     /// The channel to use: the chosen one, or the automatic one, or the first that is allowed.
-    fn channel(&self, want: u32) -> Option<u32> {
+    pub fn channel(&self, want: u32) -> Option<u32> {
         [want, self.auto.unwrap_or(0)]
             .into_iter()
             .find(|c| self.chans.contains(c))
