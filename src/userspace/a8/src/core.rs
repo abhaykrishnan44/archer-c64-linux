@@ -506,6 +506,7 @@ impl Core {
                 sta_chans: p.sta_five.clone(),
             })
         }
+        self.apply_txpower();
         for (i, r) in self.radios.iter().enumerate() {
             let (d, m) = (r.dev.clone(), self.ap_mac(i as u8));
             if let Some(l) = self.net.link(&d)
@@ -592,6 +593,18 @@ impl Core {
         self.services();
     }
     /// Start the driver in a separate process, so that nothing else waits for it.
+    fn apply_txpower(&mut self) {
+        let mut errs = Vec::new();
+        for r in &self.radios {
+            let dbm = self.c.num(if r.five { "wifi.txp5" } else { "wifi.txp2" });
+            if let Err(e) = crate::radio::set_txpower(r.phy, dbm) {
+                errs.push(format!("{} txpower ({dbm} dBm): {e}", r.dev));
+            }
+        }
+        for msg in errs {
+            self.logs(&msg);
+        }
+    }
     fn start_wifi(&mut self) {
         if !self.c.on("wifi.radio") || self.noradio {
             self.wifi = "switched off".into();
@@ -2042,6 +2055,9 @@ impl Core {
             let _ = crate::radio::set_country(self.c.get("wifi.country"));
             self.find_radios();
         }
+        if ch("wifi.txp") && !self.radios.is_empty() {
+            self.apply_txpower();
+        }
         // a changed channel or width: measure (again) if it is automatic
         for r in &mut self.radios {
             let k = if r.five {
@@ -2155,6 +2171,42 @@ impl Core {
             "session" => done(),
             "status" => ok(self.status()),
             "devices" => ok(self.devices()),
+            "ntpnow" => {
+                self.clock.next = Instant::now();
+                self.clock.wait = 4;
+                done()
+            }
+            "zram" => {
+                let disk_b: u64 = fs::read_to_string("/sys/block/zram0/disksize")
+                    .ok()
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(0);
+                let mm: Vec<u64> = fs::read_to_string("/sys/block/zram0/mm_stat")
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .filter_map(|x| x.parse().ok())
+                    .collect();
+                let algos = fs::read_to_string("/sys/block/zram0/comp_algorithm")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let used_kb: u64 = fs::read_to_string("/proc/swaps")
+                    .unwrap_or_default()
+                    .lines()
+                    .find(|l| l.starts_with("/dev/zram0"))
+                    .and_then(|l| l.split_whitespace().nth(3))
+                    .and_then(|x| x.parse().ok())
+                    .unwrap_or(0);
+                let mut o = Obj::new();
+                o.b("active", disk_b > 0)
+                    .n("disk_kb", disk_b / 1024)
+                    .n("used_kb", used_kb)
+                    .n("orig_b", mm.first().copied().unwrap_or(0))
+                    .n("compr_b", mm.get(1).copied().unwrap_or(0))
+                    .n("mem_b", mm.get(2).copied().unwrap_or(0))
+                    .s("algos", &algos);
+                ok(o.end())
+            }
             "procs" => ok(self.procs_json()),
             "kill" => {
                 let Ok(pid) = a("pid").parse::<i32>() else {
@@ -3236,7 +3288,8 @@ impl Core {
                 }
             }
         }
-        if Instant::now() < self.clock.next
+        if !self.c.on("ntp.on")
+            || Instant::now() < self.clock.next
             || self.v4.ip.is_none() && self.v6.gws.is_empty()
             || self.v4.clash
         {
@@ -3253,11 +3306,19 @@ impl Core {
             .concat();
             let _ = UdpSocket::bind("127.0.0.1:0").and_then(|s| s.send_to(&q, "127.0.0.1:5353"));
         }
-        let mut srv: Vec<IpAddr> = if self.clock.synced {
-            vec![]
-        } else {
-            self.v4.ntp.clone()
-        };
+        let mut srv: Vec<IpAddr> = Vec::new();
+        for (_, h) in self.c.list("ntp.srv") {
+            if let Ok(ip) = h.parse::<IpAddr>() {
+                srv.push(ip);
+            } else if let Ok(mut it) = std::net::ToSocketAddrs::to_socket_addrs(&(h, 123))
+                && let Some(a) = it.next()
+            {
+                srv.push(a.ip());
+            }
+        }
+        if !self.clock.synced && self.c.on("ntp.dhcp") {
+            srv.extend(self.v4.ntp.iter().copied());
+        }
         srv.extend(
             [
                 Ipv4Addr::new(162, 159, 200, 1),

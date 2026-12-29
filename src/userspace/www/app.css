@@ -28,6 +28,9 @@ nav#nav{display:flex;align-items:center;gap:.1rem;flex-wrap:wrap}
 .menu-drop a:hover,.menu-drop a[aria-current]{background:var(--bg);color:var(--acc);font-weight:600}
 .out-btn{color:var(--navsoft);border-color:transparent;min-height:2.4rem;padding:.3rem .65rem;font-size:.9rem}
 .out-btn:hover{color:#fff;background:#ffffff12}
+.live-btn{background:transparent;border:1px solid var(--line);color:var(--navsoft);min-height:1.95rem;padding:.18rem .7rem;border-radius:999px;font-size:.8rem;font-weight:600;white-space:nowrap}
+.live-btn.on{color:var(--ok);border-color:var(--ok)}
+.live-btn:hover{background:#ffffff12}
 
 main{max-width:64rem;margin:0 auto;padding:1rem;outline:0}
 .card{background:var(--card);border:1px solid var(--line);border-radius:.65rem;padding:1rem;margin:0 0 1rem}

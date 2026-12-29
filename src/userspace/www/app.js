@@ -126,7 +126,17 @@ const ADBLOCK_PRESETS = [
 ];
 
 // --- pages ------------------------------------------------------------------------------------
-let last, timer, hist = [], devs = [];
+let last, timer, hist = [], devs = [], pollFn = null;
+let liveOn = (() => { try { return localStorage.getItem('a8_live') !== '0'; } catch { return true; } })();
+const setPolling = fn => {
+  clearInterval(timer); timer = null; pollFn = fn || null;
+  if (liveOn && pollFn) timer = setInterval(() => pollFn().catch(() => {}), 5000);
+};
+const updateLiveBtn = () => {
+  const b = $('live'); if (!b) return;
+  b.textContent = liveOn ? '● Live: ON' : '○ Live: OFF';
+  b.classList.toggle('on', liveOn);
+};
 const pageOk = k => {
   const f = feat();
   if (k == 'vpn') return f.wg;
@@ -249,7 +259,7 @@ const pages = {
         card(h('span', { class: 'card-h' }, 'Associated Devices & Leases (' + onlineCount + ' online / ' + sorted.length + ' total)', h('a', { href: '#dev', class: 'small-link' }, 'Manage →')), devTable),
       ].filter(Boolean));
     };
-    await draw(); timer = setInterval(() => draw().catch(() => {}), 5000);
+    await draw(); setPolling(draw);
   }],
 
   dev: ['Associated Devices', async () => {
@@ -306,7 +316,7 @@ const pages = {
               h('td', { class: 'soft' }, (p.age || 0) + 's ago')))
           ])))));
     };
-    await draw(); timer = setInterval(() => draw().catch(() => {}), 5000);
+    await draw(); setPolling(draw);
   }],
 
   log: ['System Log', async () => {
@@ -450,6 +460,47 @@ const pages = {
         h('details', { class: 'item' }, h('summary', {}, '+ Add target'), inner(f([], ''), async v => { await save({ [free('wol')]: [v.n, v.m].join('|') }); show(); })),
         out),
       form('Quick Wake (unsaved MAC)', [field('mac', 'MAC address', 'text', { value: '', hint: 'aa:bb:cc:dd:ee:ff' })], v => wake(v.mac), 'Send Magic Packet'));
+  }],
+
+  time: ['Time Sync', async () => {
+    st = await api('status');
+    const srvs = list('ntp.srv').map(x => x[1]).join('\n');
+    const lines = (k, max) => v => { const w = v.split(/\s+/).filter(Boolean), o = {}; if (w.length > max) throw Error('Maximum ' + max + ' entries'); for (const x of list(k)) o[x[0]] = ''; w.forEach((x, i) => o[k + '.' + i] = x); return o; };
+    const PRESETS = ['time.cloudflare.com', 'time.google.com', '162.159.200.1', '216.239.35.0'];
+    put(h('h1', {}, 'Time Synchronization (NTP)'),
+      card('Clock Status', h('div', { class: 'wmeta' },
+        h('span', {}, 'State: ', badge(st.synced ? 'ok' : 'warn', st.synced ? 'Synced' : 'Waiting for NTP')),
+        h('span', {}, 'System time: ', h('b', { class: 'mono' }, st.synced ? new Date(st.time * 1000).toLocaleString() : 'unsynced'))),
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'sm', onclick: async () => { await api('ntpnow'); note('NTP sync triggered.'); setTimeout(show, 1500); } }, 'Sync now'))),
+      form('SNTP Client Settings', [
+        field('ntp.on', 'Enable NTP client', 'check'),
+        field('ntp.dhcp', 'Use DHCP-advertised NTP servers', 'check'),
+        field('s', 'NTP server candidates (max 4, IPv4 preferred for pre-DNS boot sync)', 'area', { value: srvs, help: 'One IP or hostname per line. Built-in Cloudflare/Google/NIST IPs are always used as fallback.' }),
+        h('div', { class: 'presets' }, PRESETS.map(p => h('button', { type: 'button', class: 'plain sm', onclick: e => {
+          const el = e.target.form.elements.s;
+          const cur = el.value.split(/\s+/).filter(Boolean);
+          if (!cur.includes(p)) { if (cur.length >= 4) return note('Maximum 4 NTP servers.'); el.value = [...cur, p].join('\n'); }
+        } }, '+ ' + p)))
+      ], v => save({ 'ntp.on': v['ntp.on'], 'ntp.dhcp': v['ntp.dhcp'], ...lines('ntp.srv', 4)(v.s) }, 'NTP settings saved.')));
+  }],
+
+  zram: ['ZRam', async () => {
+    const z = await api('zram');
+    const ratio = z.compr_b > 0 ? (z.orig_b / z.compr_b).toFixed(2) + '×' : '–';
+    put(h('h1', {}, 'ZRam (Compressed RAM Swap)'),
+      card('Live ZRam Status',
+        h('table', { class: 'kv' },
+          h('tr', {}, h('th', {}, 'State'), h('td', {}, z.active ? badge('ok', 'Active (/dev/zram0)') : badge('idle', 'Inactive'))),
+          h('tr', {}, h('th', {}, 'Disk Size'), h('td', { class: 'mono' }, Math.round(z.disk_kb / 1024) + ' MB (' + z.disk_kb + ' kB)')),
+          h('tr', {}, h('th', {}, 'Swap Used'), h('td', { class: 'mono' }, z.used_kb + ' kB')),
+          h('tr', {}, h('th', {}, 'Data / Compressed'), h('td', { class: 'mono' }, size(z.orig_b) + ' → ' + size(z.compr_b) + ' (' + ratio + ')')),
+          h('tr', {}, h('th', {}, 'RAM Consumed'), h('td', { class: 'mono' }, size(z.mem_b))),
+          h('tr', {}, h('th', {}, 'Kernel Algos'), h('td', { class: 'mono' }, z.algos || 'none')))),
+      settings('ZRam Configuration', [
+        h('p', { class: 'help' }, 'Default kernel build enables 12 MB lzo-rle at PID 1 boot (fastest on Cortex-A7 without FPU; zstd is omitted to save flash). Changes are saved for reference / future boot scripts.'),
+        field('zram.size', 'ZRam size (MB, 0–24)', 'num'),
+        field('zram.algo', 'Compression algorithm', [['lzo-rle', 'lzo-rle (recommended)'], ['lzo', 'lzo']])
+      ], 'ZRam settings saved.'));
   }],
 
   fwup: ['Backup / Flash Firmware', async () => {
@@ -645,6 +696,8 @@ const pages = {
             field('wifi.width2', '2.4 GHz width', [['20', '20 MHz'], ['40', '40 MHz']]),
             field('wifi.chan5', '5 GHz channel (AP)', [['0', 'Auto (recommended)'], ...['36', '40', '44', '48', '149', '153', '157', '161', '165'].map(c => [c, 'Channel ' + c])], { help: 'Non-DFS channels only in AP mode.' }),
             field('wifi.width5', '5 GHz width', [['80', '80 MHz'], ['40', '40 MHz'], ['20', '20 MHz']]),
+            field('wifi.txp2', '2.4 GHz TX power (dBm, 0 = auto)', 'num', { hint: '0', help: 'Limited to regulatory max. Lower (e.g. 16) to tune roaming overlap.' }),
+            field('wifi.txp5', '5 GHz TX power (dBm, 0 = auto)', 'num', { hint: '0', help: 'Limited to regulatory max. 0 = automatic.' }),
             field('wifi.hide', 'Hide SSID', 'check'),
             field('wifi.radio', 'Enable wireless driver', 'check')))
       ], 'Wi-Fi restarted.'),
@@ -724,7 +777,7 @@ const pages = {
 // --- OpenWrt LuCI top-bar menu tree -----------------------------------------------------------
 const MENUS = [
   ['Status', ['home', 'dev', 'usteer', 'log', 'diag']],
-  ['System', ['sys', 'leds', 'procs', 'startup', 'cron', 'fwup', 'ssh', 'pwr']],
+  ['System', ['sys', 'time', 'zram', 'leds', 'procs', 'startup', 'cron', 'fwup', 'ssh', 'pwr']],
   ['Services', ['dns', 'ddns', 'wol', 'vpn']],
   ['Network', ['prof', 'net', 'wifi', 'roam', 'fw']],
 ];
@@ -783,13 +836,13 @@ function qr(text) {
 
 // --- startup, login, onboarding ---------------------------------------------------------------
 async function show() {
-  clearInterval(timer); last = null; closeMenus();
+  setPolling(null); last = null; closeMenus();
   const k = location.hash.slice(1), p = pages[k] && pageOk(k) ? k : 'home';
   renderNav(p);
   document.title = pages[p][0] + ' – ' + hello.name;
   try { await pages[p][1](); } catch (e) { if (cfg) put(h('p', { class: 'msg bad', role: 'alert' }, e.message), h('button', { onclick: show }, 'Retry')); }
 }
-const enter = async () => { await load(); st = await api('status'); $('top').hidden = false; $('name').textContent = hello.name = cfg['sys.name'] || 'router'; await show(); $('main').focus(); };
+const enter = async () => { await load(); st = await api('status'); updateLiveBtn(); $('top').hidden = false; $('name').textContent = hello.name = cfg['sys.name'] || 'router'; await show(); $('main').focus(); };
 function login() {
   clearInterval(timer); $('top').hidden = true;
   put(h('h1', {}, hello.name || 'Router'), form('Sign in', [field('user', 'Username', 'text', { value: '', max: 32, auto: 'username' }), field('password', 'Password', 'pass', { value: '', auto: 'current-password' })], async v => { await api('login', v); hello.user = v.user; await enter(); }, 'Sign in'));
@@ -824,6 +877,13 @@ async function start() {
   document.title = hello.name || 'Router';
   if (!hello.setup) setup(); else if (hello.in) enter(); else login();
 }
+$('live').onclick = () => {
+  liveOn = !liveOn;
+  try { localStorage.setItem('a8_live', liveOn ? '1' : '0'); } catch {}
+  updateLiveBtn();
+  if (liveOn && pollFn) { pollFn().catch(() => {}); setPolling(pollFn); note('Live updates ON.'); }
+  else { clearInterval(timer); timer = null; note('Live updates paused.'); }
+};
 $('out').onclick = async () => { await api('logout').catch(() => {}); cfg = null; hist = []; devs = []; login(); };
 onhashchange = () => { if (cfg) show(); };
 start();

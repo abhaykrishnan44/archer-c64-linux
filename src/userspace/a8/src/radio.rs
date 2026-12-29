@@ -60,6 +60,20 @@ fn chan(mhz: u32) -> Option<u32> {
 pub fn set_country(cc: &str) -> Result<()> {
     Nl::new()?.country(cc)
 }
+/// Set per-radio TX power limit in dBm (0 = automatic regulatory maximum).
+/// Uses NL80211_TX_POWER_LIMITED so hardware/regulatory caps are still respected.
+pub fn set_txpower(phy: u32, dbm: u32) -> Result<()> {
+    let mut n = Nl::new()?;
+    let mut m = n.msg(2, ACK); // NL80211_CMD_SET_WIPHY
+    m.u32(1, phy); // NL80211_ATTR_WIPHY
+    if dbm == 0 {
+        m.u32(97, 0); // NL80211_TX_POWER_AUTOMATIC
+    } else {
+        m.u32(97, 1) // NL80211_TX_POWER_LIMITED
+            .u32(98, dbm.min(30) * 100); // NL80211_ATTR_WIPHY_TX_POWER_LEVEL (mBm)
+    }
+    n.s.one(m).map(|_| ())
+}
 /// (wiphy, channel) for every channel allowed by the regulatory db.
 /// When `sta` is true, passive/DFS channels are kept so client uplink can join them.
 fn usable_mode(b: &[u8], sta: bool) -> Vec<(u32, u32)> {
