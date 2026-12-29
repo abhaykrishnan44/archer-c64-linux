@@ -754,9 +754,9 @@ const pages = {
     });
     put(h('h1', {}, 'Mode & Saved Profiles'),
       settings('Operating Mode', pick(md, { ap: apBox }), 'Mode updated.'),
-      card('Saved Profiles (up to 2)', h('div', { class: 'pgrid' }, slotCards),
+      card('Saved Profiles (up to 3)', h('div', { class: 'pgrid' }, slotCards),
         inner([h('div', { class: 'form-g' },
-          field('slot', 'Save current config to', [['0', 'Slot 1'], ['1', 'Slot 2']], { value: '0' }),
+          field('slot', 'Save current config to', [['0', 'Slot 1'], ['1', 'Slot 2'], ['2', 'Slot 3']], { value: '0' }),
           field('name', 'Profile name', 'text', { value: '', max: 32, hint: 'e.g. Home Dumb AP' }))],
         async v => { await api('profsave', v); note('Saved current settings to Slot ' + (+v.slot + 1) + '.'); show(); })));
   }],
