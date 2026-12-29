@@ -169,9 +169,10 @@ const pages = {
       const country = cfg['wifi.country'] || 'US';
       const dnsBlockedPct = st.dns && st.dns.total > 0 ? (st.dns.blocked * 100 / st.dns.total).toFixed(1) : '0.0';
       const usteerPeers = st.usteer || [];
+      const portSpd = (up, spd, full) => !up ? 'Down' : spd >= 1000 ? (spd / 1000) + ' Gbps' + (full ? ' FD' : '') : spd > 0 ? spd + ' Mbps' + (full ? ' FD' : '') : 'Up';
       const portStrip = h('div', { class: 'ports' },
-        h('div', { class: 'port ' + (w.cable ? 'up' : 'dn') }, h('b', {}, st.mode == 'ap' ? 'LAN/WAN' : u ? 'UPLINK' : 'WAN'), h('span', {}, w.cable ? (u ? (u.signal ? u.signal + ' dBm' : 'Linked') : 'Up') : 'Down')),
-        ...(st.ports || []).map(p => h('div', { class: 'port ' + (p.up ? 'up' : 'dn') }, h('b', {}, p.name.toUpperCase()), h('span', {}, p.up ? 'Up' : 'Down'))));
+        h('div', { class: 'port ' + (w.cable ? 'up' : 'dn') }, h('b', {}, st.mode == 'ap' ? 'LAN/WAN' : u ? 'UPLINK' : 'WAN'), h('span', {}, w.cable ? (u ? (u.signal ? u.signal + ' dBm' : 'Linked') : portSpd(true, w.speed, w.full)) : 'Down')),
+        ...(st.ports || []).map(p => h('div', { class: 'port ' + (p.up ? 'up' : 'dn') }, h('b', {}, p.name.toUpperCase()), h('span', {}, portSpd(p.up, p.speed, p.full)))));
       const devFind = (k, m) => list(k).find(x => x[1].split('|')[0].toLowerCase() == m);
       const sorted = [...devs].sort((a, b) => b.on - a.on || (a.name || a.ip).localeCompare(b.name || b.ip));
       const onlineCount = sorted.filter(x => x.on).length;
@@ -207,6 +208,7 @@ const pages = {
             h('tr', {}, h('th', {}, 'Load Average'), h('td', { class: 'mono' }, st.load || '–')),
             h('tr', {}, h('th', {}, 'Status'), h('td', { class: 'badges' }, badge('idle', modeLbl), badge(st.firewall ? 'ok' : 'bad', st.firewall ? 'Firewall OK' : 'Firewall Off'), badge(st.saved ? 'ok' : 'bad', st.saved ? 'Flash RW' : 'Flash RO'))))),
           card('Memory & Services',
+            bar('CPU Usage', st.cpu || 0, 100, '%', (st.cpu ?? 0) + '%'),
             bar('Memory Used', memUsed, memTotal, 'MB', memUsed + ' / ' + memTotal + ' MB (' + (memTotal ? Math.round(memUsed * 100 / memTotal) : 0) + '%)'),
             st.zram && bar('ZRam Swap', Math.round(st.zram.used_kb / 1024), Math.max(1, Math.round(st.zram.disk_kb / 1024)), 'MB', st.zram.used_kb + ' kB / ' + Math.round(st.zram.disk_kb / 1024) + ' MB'),
             bar('Active Connections', st.conns || 0, Math.max(256, st.conns || 0), '', '' + (st.conns || 0) + ' tracked'),
@@ -708,14 +710,24 @@ const pages = {
     const { wifi, pppoe, ...g } = parts();
     if (f.pppoe) g.pppoe = pppoe;
     const w = field('uplink.on', 'WAN uplink source', [['0', 'Ethernet (WAN port)'], ['1', 'Wi-Fi repeater (STA uplink)']]);
+    const auxCard = settings('Routed Aux Port (e.g. NAS subnet)', [
+      h('p', { class: 'help' }, 'Detaches one LAN port from br-lan with its own IPv4 subnet and forwards between br-lan and that port (works in Dumb AP mode too, e.g. lan2 → 192.168.50.1/24).'),
+      field('aux.on', 'Enable routed aux port', 'check'),
+      h('div', { class: 'form-g' },
+        field('aux.port', 'Physical port', [['lan1', 'lan1'], ['lan2', 'lan2'], ['lan3', 'lan3'], ['lan4', 'lan4']]),
+        field('aux.ip', 'Subnet IPv4 (CIDR)', 'text', { hint: '192.168.50.1/24' })),
+      field('aux.masq', 'Masquerade LAN → Aux traffic (NAT)', 'check')
+    ], 'Aux port updated.');
     if (cfg['sys.mode'] == 'ap') {
       return put(h('h1', {}, 'Interfaces (WAN & LAN)'),
         card('Dumb AP Bridge Active',
-          h('p', {}, 'WAN and LAN ports are bridged into br-lan. DHCP server, NAT, WAN routing, and SQM are disabled in Dumb AP mode.'),
-          h('div', { class: 'row' }, h('a', { href: '#prof', class: 'btn' }, 'Change mode or IP under Profiles →'))));
+          h('p', {}, 'WAN and LAN ports are bridged into br-lan. DHCP server, WAN NAT, and SQM are disabled in Dumb AP mode.'),
+          h('div', { class: 'row' }, h('a', { href: '#prof', class: 'btn' }, 'Change mode or IP under Profiles →'))),
+        auxCard);
     }
     put(h('h1', {}, 'Interfaces (WAN & LAN)'),
       settings('WAN Uplink', pick(w, { 1: wifi }), 'Uplink updated.'),
+      auxCard,
       settings('WAN Protocol', [pick(p, g), f.ipv6 && field('wan.ip6', 'Enable IPv6 (DHCPv6-PD)', 'check'),
         h('details', {}, h('summary', {}, 'Advanced WAN'), field('wan.vlan', '802.1Q VLAN ID (0 = none)', 'num'), field('wan.mtu', 'MTU', 'num'), field('wan.mac', 'MAC override', 'text', { help: 'Leave blank for factory MAC.' }))]),
       form('LAN Interface & DHCP', [field('lan.ip', 'Router IPv4 (CIDR)', 'text', { help: 'Reopen UI at the new address after changing.' }), field('dhcp.on', 'Enable DHCP server', 'check'), field('dhcp.first', 'DHCP start offset', 'num'), field('dhcp.count', 'DHCP pool size', 'num')],
@@ -794,6 +806,7 @@ const pages = {
             field('wifi.hide', 'Hide SSID', 'check'),
             field('wifi.radio', 'Enable wireless driver', 'check')))
       ], 'Wi-Fi restarted.'),
+      settings('IoT Network (2.4 GHz, same LAN, WPA2-CCMP)', [h('p', { class: 'help' }, 'Bridged directly onto br-lan without 802.11r/k/v or PMF for legacy smart-home devices (e.g. MyHome_iot). Works in Dumb AP mode.'), field('iot.on', 'Enable IoT Wi-Fi', 'check'), field('iot.ssid', 'IoT SSID', 'text', { max: 32, hint: 'MyHome_iot' }), field('iot.key', 'IoT passphrase', 'pass', { max: 63 })]),
       settings('Guest Network', [h('p', { class: 'help' }, 'Isolated VLAN/bridge with internet access only (no LAN or admin access).'), field('guest.on', 'Enable guest Wi-Fi', 'check'), field('guest.ssid', 'Guest SSID', 'text', { max: 32 }), field('guest.key', 'Guest passphrase', 'pass', { max: 63 })]));
   }],
 

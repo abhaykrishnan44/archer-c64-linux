@@ -25,6 +25,8 @@ pub struct Fw {
     pub wan: String,
     pub wan_ip: Option<Ipv4Addr>,
     pub open: bool, // set-up finished: sharing allowed
+    pub ap: bool,   // Dumb AP bridge mode (skip DNS redirect!)
+    pub aux: Option<(String, bool)>, // optional routed aux port (e.g. lan2 -> 192.168.50.1/24, masq)
     pub ssh: bool,
     pub usteer: bool,
     pub ping: bool,
@@ -264,6 +266,9 @@ fn build(f: &Fw, offload: bool) -> Vec<Msg> {
     if let Some(g) = f.guest {
         b.rule("in", r().iif(g).go(V::Jump("in_guest")))
     }
+    if let Some((ap_dev, _)) = &f.aux {
+        b.rule("in", r().iif(ap_dev).ok());
+    }
     b.rule("in", r().iif(&f.wan).go(V::Jump("in_wan")));
     // nothing else from there, and nothing is passed on from or to it
     if let Some((m, hub)) = f.mgmt {
@@ -313,6 +318,15 @@ fn build(f: &Fw, offload: bool) -> Vec<Msg> {
     }
     b.rule("in_wan", r().drop());
 
+    // --- aux routed port (e.g. NAS subnet on lan2) — works in both Router and Dumb AP modes ---
+    if let Some((ap_dev, masq)) = &f.aux {
+        b.rule("fwd", r().ct(6).ok());
+        b.rule("fwd", r().iif(f.lan).oif(ap_dev).ok());
+        b.rule("fwd", r().iif(ap_dev).oif(f.lan).ok());
+        if *masq {
+            b.rule("post", r().v4().oif(ap_dev).masq());
+        }
+    }
     // --- through the router ---
     if f.open {
         for m in &f.blocked {
@@ -428,7 +442,7 @@ fn build(f: &Fw, offload: bool) -> Vec<Msg> {
             b.rule("post", r().oif(v).masq())
         }
     }
-    if f.force_dns || !f.open {
+    if !f.ap && (f.force_dns || !f.open) {
         for p in [UDP, TCP] {
             b.rule(
                 "pre",

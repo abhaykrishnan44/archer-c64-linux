@@ -109,7 +109,7 @@ hostap(){ # tree dir config target extra
 }
 st_hostapd(){
 	nl_build; rm -rf $B/obj-hostapd; cp -r $SRC/hostapd $B/obj-hostapd; cd $B/obj-hostapd/hostapd; cp $S/configs/hostapd.config .config
-	if [ "${A8_WITH_ROAMING:-1}" != 0 ]; then printf 'CONFIG_IEEE80211R_AP=y\nCONFIG_WNM_AP=y\n' >> .config; fi
+	if [ "${A8_WITH_ROAMING:-1}" != 0 ]; then printf 'CONFIG_IEEE80211R=y\nCONFIG_WNM=y\n' >> .config; fi
 	make -s $J CC=$CC PKG_CONFIG=false EXTRA_CFLAGS="$OPT $HARD -DWOLFSSL_USER_SETTINGS -I$SR/include/libnl-tiny -w -Wno-implicit-function-declaration -DHOSTAP_BUILD" LDFLAGS="$LDF" LIBNL_INC=$SR/include/libnl-tiny hostapd >make.log 2>&1 || { tail -30 make.log; exit 1; }
 	fin hostapd hostapd
 }

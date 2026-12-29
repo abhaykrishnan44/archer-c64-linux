@@ -221,6 +221,17 @@ pub fn hexs(s: &str) -> String {
         o
     })
 }
+pub fn unhexs(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    if !b.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut o = Vec::with_capacity(b.len() / 2);
+    for c in b.chunks_exact(2) {
+        o.push(((c[0] as char).to_digit(16)? << 4 | (c[1] as char).to_digit(16)?) as u8);
+    }
+    Some(o)
+}
 pub struct Wan<'a> {
     pub dns: &'a [IpAddr],
 }
@@ -479,7 +490,7 @@ pub struct Radio {
     pub auto: Option<u32>,
     /** since when it is being measured */
     pub since: Option<std::time::Instant>,
-    /** channels the kernel allows us to use (AP mode: non-DFS only) */
+    /** channels the kernel allows us to use (AP mode: non-DFS and DFS with CAC) */
     pub chans: Vec<u32>,
     /** channels client/uplink mode may join (includes DFS/passive channels) */
     pub sta_chans: Vec<u32>,
@@ -540,7 +551,14 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
     );
     if five {
         let w = if ch >= 165 { 20 } else { c.num("wifi.width5") };
-        let seg = if ch >= 149 { 155 } else { 42 };
+        let seg = match ch {
+            149.. => 155,
+            132..=144 => 138,
+            116..=128 => 122,
+            100..=112 => 106,
+            52..=64 => 58,
+            _ => 42,
+        };
         t += &format!(
             "hw_mode=a\nchannel={ch}\nieee80211h=1\nieee80211ac=1\nht_capab=[SHORT-GI-20]{}\n",
             if w > 20 {
@@ -588,7 +606,7 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
     } else {
         "abcd"
     };
-    let bss = |ssid: &str, key: &str, sec: &str, hide: bool| {
+    let bss = |ifname: &str, ssid: &str, key: &str, sec: &str, hide: bool| {
         let (mgmt, pmf) = match (sec, roam) {
             ("wpa3", true) => ("SAE FT-SAE", 2),
             ("wpa3", false) => ("SAE", 2),
@@ -603,8 +621,10 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
             format!("sae_password={key}\n")
         };
         let extra = if roam {
+            let mut nas = format!("{}-{ifname}", c.get("sys.name"));
+            nas.truncate(48);
             format!(
-                "mobility_domain={md}\nft_over_ds={}\nft_psk_generate_local=1\nrrm_neighbor_report=1\nrrm_beacon_report=1\nbss_transition=1\ntime_advertisement=2\n{}",
+                "mobility_domain={md}\nnas_identifier={nas}\nft_over_ds={}\nft_psk_generate_local=1\nrrm_neighbor_report=1\nrrm_beacon_report=1\nbss_transition=1\ntime_advertisement=2\n{}",
                 if c.on("wifi.ft_ds") { 1 } else { 0 },
                 if country == "IN" {
                     "time_zone=IST-5:30\n"
@@ -624,6 +644,7 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
     if ready {
         let s5 = c.get("wifi.ssid5");
         t += &bss(
+            d,
             if five && !s5.is_empty() {
                 s5
             } else {
@@ -633,10 +654,19 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
             c.get("wifi.sec"),
             c.on("wifi.hide"),
         );
+        if c.on("iot.on") && !five && !c.get("iot.ssid").is_empty() && c.get("iot.key").len() >= 8 {
+            // Secondary same-LAN 2.4 GHz IoT SSID: plain WPA2-PSK CCMP AES, no 802.11r/k/v or PMF
+            t += &format!(
+                "bss={d}-iot\nbridge=br-lan\nssid2={}\nutf8_ssid=1\nauth_algs=1\nwpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nieee80211w=0\nmulticast_to_unicast=1\nwpa_passphrase={}\n",
+                hexs(c.get("iot.ssid")),
+                c.get("iot.key")
+            );
+        }
         if c.on("guest.on") && c.get("sys.mode") != "ap" {
             t += &format!(
                 "bss={d}-guest\nbridge=br-guest\nap_isolate=1\n{}",
                 bss(
+                    &format!("{d}-guest"),
                     c.get("guest.ssid"),
                     c.get("guest.key"),
                     c.get("wifi.sec"),
@@ -645,7 +675,7 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
             )
         }
     } else {
-        t += &bss(&format!("A8-setup-{tag}"), pin.unwrap_or(""), "wpa3", false)
+        t += &bss(d, &format!("A8-setup-{tag}"), pin.unwrap_or(""), "wpa3", false)
     }
     let p = format!("/run/a8/ap-{d}.conf");
     Some(spec(

@@ -91,6 +91,10 @@ pub static DEFS: &[Def] = &[
     d("ap.proto", One(&["dhcp", "static"]), "dhcp"),
     d("ap.gw", Ip4, ""),
     d("ap.dns", Ip4, ""),
+    d("aux.on", Bool, "0"),
+    d("aux.port", One(&["lan1", "lan2", "lan3", "lan4"]), "lan2"),
+    d("aux.ip", Cidr4(16, 29), "192.168.50.1/24"),
+    d("aux.masq", Bool, "1"),
     d("sys.console", Bool, "1"),
     d("ntp.on", Bool, "1"),
     d("ntp.dhcp", Bool, "1"),
@@ -176,7 +180,9 @@ pub static DEFS: &[Def] = &[
     d(
         "wifi.chan5",
         One(&[
-            "0", "36", "40", "44", "48", "149", "153", "157", "161", "165",
+            "0", "36", "40", "44", "48", "52", "56", "60", "64", "100", "104", "108", "112",
+            "116", "120", "124", "128", "132", "136", "140", "144", "149", "153", "157",
+            "161", "165",
         ]),
         "0",
     ),
@@ -188,6 +194,9 @@ pub static DEFS: &[Def] = &[
     d("guest.ssid", Name, "A8 Guest"),
     s("guest.key", Str(8, 63)),
     d("guest.ip", Cidr4(22, 28), "192.168.50.1/24"),
+    d("iot.on", Bool, "0"),
+    d("iot.ssid", Name, ""),
+    s("iot.key", Str(8, 63)),
     d(
         "dns.mode",
         One(&["quad9", "cloudflare", "google", "custom", "isp"]),
@@ -244,8 +253,8 @@ pub static DEFS: &[Def] = &[
     i("ssh.host", B64(2048), ""),
     i("tls.key", B64(1024), ""),
     i("tls.cert", B64(2048), ""),
-    i("prof.0", Str(0, 1024), ""),
-    i("prof.1", Str(0, 1024), ""),
+    i("prof.0", Str(0, 1536), ""),
+    i("prof.1", Str(0, 1536), ""),
 ];
 
 pub fn find(key: &str) -> Option<&'static Def> {

@@ -42,6 +42,10 @@ const PROF_KEYS: &[&str] = &[
     "lan.ip",
     "ap.gw",
     "ap.dns",
+    "aux.on",
+    "aux.port",
+    "aux.ip",
+    "aux.masq",
     "uplink.on",
     "uplink.band",
     "uplink.ssid",
@@ -56,6 +60,9 @@ const PROF_KEYS: &[&str] = &[
     "wifi.ft_ds",
     "wifi.usteer",
     "wifi.usteer_ssid",
+    "iot.on",
+    "iot.ssid",
+    "iot.key",
 ];
 /// Seconds since 1970 when this firmware was built: the clock never starts earlier than this.
 fn built() -> i64 {
@@ -226,6 +233,7 @@ struct Core {
     log_size: usize,
     pipe: Option<std::io::PipeWriter>,
     clock: Clock,
+    cpu: (Option<(u64, u64)>, u8),
     vpn_ep: Option<SocketAddr>,
     vpn_try: Option<Instant>,
     proven: bool,
@@ -501,7 +509,7 @@ impl Core {
                     .five
                     .iter()
                     .copied()
-                    .filter(|c| matches!(c, 36..=48 | 149..=165))
+                    .filter(|c| matches!(c, 36..=64 | 100..=144 | 149..=165))
                     .collect(),
                 sta_chans: p.sta_five.clone(),
             })
@@ -1062,10 +1070,16 @@ impl Core {
         let mac = self.mac;
         let br = n.create("br-lan", "bridge", 0, |_| {})?;
         n.mac(br, &mac)?;
+        let aux_port = (self.c.on("aux.on") && self.ready())
+            .then(|| self.c.get("aux.port").to_string());
         for p in self.ports.clone() {
             if let Some(l) = self.net.link(&p) {
                 sysctl(&format!("net/ipv6/conf/{p}/disable_ipv6"), "1");
-                self.net.master(l.idx, br)?;
+                if aux_port.as_deref() == Some(p.as_str()) {
+                    let _ = self.net.master(l.idx, 0);
+                } else {
+                    self.net.master(l.idx, br)?;
+                }
                 self.net.up(l.idx, true)?
             }
         }
@@ -1149,16 +1163,44 @@ impl Core {
         self.services();
         self.extras()
     }
+    /// Configure or remove the optional routed aux port (e.g. lan2 -> 192.168.50.1/24).
+    /// Returns true if the aux port is active with a valid IPv4 CIDR.
+    fn apply_aux(&mut self, br: u32) -> bool {
+        let on = self.c.on("aux.on") && self.ready();
+        let port = self.c.get("aux.port").to_string();
+        for p in self.ports.clone() {
+            let Some(l) = self.net.link(&p) else {
+                continue;
+            };
+            if on && p == port {
+                let _ = self.net.master(l.idx, 0);
+                let _ = self.net.up(l.idx, true);
+                if let Some((a, len)) = conf::cidr4(self.c.get("aux.ip")) {
+                    let _ = self
+                        .net
+                        .set_addrs(l.idx, false, &[Addr::new(a.into(), len)]);
+                }
+            } else {
+                let _ = self.net.set_addrs(l.idx, false, &[]);
+                let _ = self.net.master(l.idx, br);
+            }
+        }
+        on && conf::cidr4(self.c.get("aux.ip")).is_some()
+    }
     fn refresh_net(&mut self) -> Result<()> {
         let c = self.c.clone();
         let (ip, len) = svc::lan(&c);
         if self.ap_mode() {
-            // Dumb AP / L2 bridge: WAN port is bridged into br-lan, no NAT, no DHCP server, no forwarding.
+            // Dumb AP / L2 bridge: WAN port is bridged into br-lan, no NAT/DHCP server (except optional routed aux port).
             let br = self.net.create("br-lan", "bridge", 0, |_| {})?;
             if let Some(p) = self.net.link(&self.phys.clone()) {
                 let _ = self.net.master(p.idx, br);
                 let _ = self.net.up(p.idx, true);
             }
+            let aux_on = self.apply_aux(br);
+            let aux_idx = aux_on
+                .then(|| self.net.link(c.get("aux.port")).map(|l| l.idx))
+                .flatten();
             self.net.delete("br-guest");
             self.net.delete("wanvlan");
             if c.get("ap.proto") == "static" {
@@ -1178,12 +1220,16 @@ impl Core {
                 .map(|(a, l)| Addr::new((*a).into(), *l))
                 .collect();
             self.net.set_addrs(br, false, &addrs)?;
-            self.net.flush_routes(false, |t, o| t != 254 || o != br);
+            self.net
+                .flush_routes(false, |t, o| t != 254 || (o != br && Some(o) != aux_idx));
             if let Some(g) = self.v4.gw {
                 self.net.route(None, false, Some(g.into()), br, 10, 254)?;
             }
             self.firewall();
-            sysctl("net/ipv4/ip_forward", "0");
+            sysctl(
+                "net/ipv4/ip_forward",
+                if aux_on && !self.fw_error { "1" } else { "0" },
+            );
             return Ok(());
         }
         self.uplink();
@@ -1196,6 +1242,7 @@ impl Core {
         let br = self.net.create("br-lan", "bridge", 0, |_| {})?;
         self.net
             .set_addrs(br, false, &[Addr::new(ip.into(), len)])?;
+        let _ = self.apply_aux(br);
         // guest network
         let guest = c.on("guest.on") && self.ready();
         if guest {
@@ -1363,7 +1410,13 @@ impl Core {
         };
         let wan = self.wan().to_string();
         let vpn = c.on("vpn.on").then(|| ("wgvpn", c.on("vpn.all")));
-        let mut offload: Vec<String> = self.ports.clone();
+        let aux_port = (c.on("aux.on") && self.ready()).then(|| c.get("aux.port").to_string());
+        let mut offload: Vec<String> = self
+            .ports
+            .iter()
+            .filter(|p| aux_port.as_deref() != Some(p.as_str()))
+            .cloned()
+            .collect();
         offload.push(self.port().to_string());
         // Shaping needs to see every packet, so the fast path is off while it is on; Dumb AP doesn't route.
         if self.ap_mode() || c.on("sqm.on") || wan == "ppp0" {
@@ -1375,6 +1428,8 @@ impl Core {
             wan,
             wan_ip: self.v4.ip.map(|a| a.0),
             open: self.ready() && !self.ap_mode(),
+            ap: self.ap_mode(),
+            aux: aux_port.map(|p| (p, c.on("aux.masq"))),
             ssh: c.on("ssh.on"),
             usteer: WITH_ROAMING && c.on("wifi.usteer"),
             ping: c.on("fw.ping"),
@@ -1995,7 +2050,7 @@ impl Core {
                 .filter(|x| x.0.starts_with(k))
                 .ne(new.iter().filter(|x| x.0.starts_with(k)))
         };
-        if ch("sys.mode") || ch("ap.") {
+        if ch("sys.mode") || ch("ap.") || ch("aux.") {
             self.v4 = V4::default();
             self.sig = [0; 4];
             self.fence = None;
@@ -2273,10 +2328,19 @@ impl Core {
                 }
                 let (ip, len) = self.v4.ip.unwrap_or_else(|| svc::lan(&self.c));
                 let bcast = Ipv4Addr::from(u32::from(ip) | !conf::mask(len));
+                let aux_bcast = (self.c.on("aux.on"))
+                    .then(|| conf::cidr4(self.c.get("aux.ip")))
+                    .flatten()
+                    .map(|(aip, alen)| Ipv4Addr::from(u32::from(aip) | !conf::mask(alen)));
                 let ok_send = UdpSocket::bind("0.0.0.0:0").and_then(|s| {
                     s.set_broadcast(true)?;
-                    s.send_to(&pkt, (bcast, 9))
-                        .or_else(|_| s.send_to(&pkt, (Ipv4Addr::BROADCAST, 9)))
+                    let r = s
+                        .send_to(&pkt, (bcast, 9))
+                        .or_else(|_| s.send_to(&pkt, (Ipv4Addr::BROADCAST, 9)));
+                    if let Some(ab) = aux_bcast {
+                        let _ = s.send_to(&pkt, (ab, 9));
+                    }
+                    r
                 });
                 match ok_send {
                     Ok(_) => {
@@ -2353,14 +2417,10 @@ impl Core {
                 }
                 let enc = parts.join(":");
                 let mut n = self.c.clone();
-                if let Err(e) = change(&mut n, slot, &enc) {
-                    return (e, None);
+                if let Err(e) = n.set(slot, &enc) {
+                    return (err(400, &e), None);
                 }
-                let r = self.commit(n);
-                if r.0 == 200 {
-                    self.dirty = true;
-                }
-                r
+                self.commit(n)
             }
             "profapply" => {
                 let slot = match a("slot") {
@@ -2378,7 +2438,7 @@ impl Core {
                 }
                 let mut n = self.c.clone();
                 for (i, k) in PROF_KEYS.iter().enumerate() {
-                    let Some(bytes) = crate::image::unhex(parts[i + 1]) else {
+                    let Some(bytes) = crate::svc::unhexs(parts[i + 1]) else {
                         return (err(400, "saved profile is corrupted"), None);
                     };
                     let val = String::from_utf8_lossy(&bytes).into_owned();
@@ -2399,14 +2459,10 @@ impl Core {
                     _ => return (err(400, "invalid profile slot (use 0 or 1)"), None),
                 };
                 let mut n = self.c.clone();
-                if let Err(e) = change(&mut n, slot, "") {
-                    return (e, None);
+                if let Err(e) = n.set(slot, "") {
+                    return (err(400, &e), None);
                 }
-                let r = self.commit(n);
-                if r.0 == 200 {
-                    self.dirty = true;
-                }
-                r
+                self.commit(n)
             }
             "log" => {
                 let mut o = Obj::arr();
@@ -2716,7 +2772,7 @@ impl Core {
     }
     fn profiles_json(&self) -> String {
         let dec = |h: &str| {
-            crate::image::unhex(h)
+            crate::svc::unhexs(h)
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .unwrap_or_default()
         };
@@ -2727,21 +2783,28 @@ impl Core {
                 continue;
             }
             let p: Vec<&str> = raw.split(':').collect();
-            if p.len() < 19 {
+            if p.len() != PROF_KEYS.len() + 1 {
                 continue;
             }
+            let get = |k: &str| {
+                PROF_KEYS
+                    .iter()
+                    .position(|x| *x == k)
+                    .map(|idx| dec(p[idx + 1]))
+                    .unwrap_or_default()
+            };
             let mut o = Obj::new();
             o.n("slot", i as u64)
                 .s("name", &dec(p[0]))
-                .s("mode", &dec(p[1]))
-                .s("ap_proto", &dec(p[2]))
-                .s("lan_ip", &dec(p[3]))
-                .s("up_on", &dec(p[6]))
-                .s("up_ssid", &dec(p[8]))
-                .s("ssid", &dec(p[10]))
-                .s("country", &dec(p[14]))
-                .s("roam", &dec(p[15]))
-                .s("usteer", &dec(p[18]));
+                .s("mode", &get("sys.mode"))
+                .s("ap_proto", &get("ap.proto"))
+                .s("lan_ip", &get("lan.ip"))
+                .s("up_on", &get("uplink.on"))
+                .s("up_ssid", &get("uplink.ssid"))
+                .s("ssid", &get("wifi.ssid"))
+                .s("country", &get("wifi.country"))
+                .s("roam", &get("wifi.roam"))
+                .s("usteer", &get("wifi.usteer"));
             arr.item(&o.end());
         }
         arr.end()
@@ -2867,6 +2930,10 @@ impl Core {
             d.str(&x.to_string());
         }
         w.raw("dns", &d.end());
+        if !self.up() {
+            let (ws, wf) = link_speed(&self.phys);
+            w.n("speed", ws as u64).b("full", wf);
+        }
         if self.up() {
             let p = crate::radio::peers(l("uplink").idx).into_iter().next();
             let mut u = Obj::new();
@@ -2892,11 +2959,26 @@ impl Core {
         o.raw("wan", &w.end());
         let mut d = Obj::arr();
         for p in &self.ports {
+            let (spd, full) = link_speed(p);
             let mut q = Obj::new();
-            q.s("name", p).b("up", l(p).carrier);
+            q.s("name", p)
+                .b("up", l(p).carrier)
+                .n("speed", spd as u64)
+                .b("full", full);
             d.item(&q.end());
         }
         o.raw("ports", &d.end());
+        if let Some((tot, idle)) = read_cpu_stat() {
+            if let Some((pt, pi)) = self.cpu.0 {
+                let dt = tot.saturating_sub(pt);
+                if dt > 0 {
+                    let di = idle.saturating_sub(pi);
+                    self.cpu.1 = (dt.saturating_sub(di).saturating_mul(100) / dt).min(100) as u8;
+                }
+            }
+            self.cpu.0 = Some((tot, idle));
+        }
+        o.n("cpu", self.cpu.1 as u64);
         let m = fs::read_to_string("/proc/meminfo").unwrap_or_default();
         let g = |k: &str| {
             m.lines()
@@ -3935,6 +4017,34 @@ fn stations(bss: &str) -> Vec<(String, String)> {
     let _ = fs::remove_file(me);
     v
 }
+/// Read link speed (Mbps) and duplex (full?) from sysfs. Returns (0, false) if unavailable.
+fn link_speed(dev: &str) -> (u32, bool) {
+    let spd = fs::read_to_string(format!("/sys/class/net/{dev}/speed"))
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(0) as u32;
+    let full = fs::read_to_string(format!("/sys/class/net/{dev}/duplex"))
+        .is_ok_and(|s| s.trim() == "full");
+    (spd, full)
+}
+/// Read aggregate (total, idle+iowait) CPU jiffies from /proc/stat.
+fn read_cpu_stat() -> Option<(u64, u64)> {
+    let s = fs::read_to_string("/proc/stat").ok()?;
+    let nums: Vec<u64> = s
+        .lines()
+        .next()?
+        .strip_prefix("cpu ")?
+        .split_whitespace()
+        .filter_map(|x| x.parse().ok())
+        .collect();
+    if nums.len() < 4 {
+        return None;
+    }
+    let idle = nums[3] + nums.get(4).copied().unwrap_or(0);
+    let total: u64 = nums.iter().take(8).sum();
+    Some((total, idle))
+}
 fn serve(core: &mut Core, mut s: UnixStream) -> Result<()> {
     s.set_read_timeout(Some(Duration::from_millis(1000)))?;
     s.set_write_timeout(Some(Duration::from_millis(1000)))?;
@@ -4001,6 +4111,7 @@ pub fn main() -> Result<()> {
         known: vec![],
         fence: None,
         log: VecDeque::new(),
+        cpu: (None, 0),
         log_size: 0,
         pipe: Some(wr),
         clock: Clock {
