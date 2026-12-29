@@ -235,7 +235,7 @@ fn settings() {
             svc::web(&c),
         ];
         s.extend(svc::wan(&c, "eth0", 1500));
-        s.extend(svc::dropbear(&c));
+        s.extend(svc::dropbear(&c, Some(Ipv4Addr::new(10, 0, 9, 2))));
         for five in [false, true] {
             s.extend(svc::hostapd(
                 &c,
