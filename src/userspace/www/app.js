@@ -723,6 +723,52 @@ const pages = {
       f.sqm && settings('SQM (CAKE Traffic Shaping)', [h('p', { class: 'help' }, 'Reduces bufferbloat. Set to ~90% of measured speed. Disables software flow offload while enabled.'), field('sqm.on', 'Enable SQM', 'check'), field('sqm.down', 'Download (kbit/s)', 'num'), field('sqm.up', 'Upload (kbit/s)', 'num')]));
   }],
 
+  dhcp: ['DHCP & Static Leases', async () => {
+    const d = await api('devices').catch(() => []);
+    const leases = list('host');
+    const f = (p, r) => [
+      field('n', 'Hostname', 'text', { value: r ? p[2] : '', max: 63, hint: 'e.g. nas' }),
+      field('m', 'MAC address', 'text', { value: r ? p[0] : '', hint: 'aa:bb:cc:dd:ee:ff' }),
+      field('i', 'IPv4 address', 'text', { value: r ? p[1] : '', hint: cfg['lan.ip'].replace(/\d+\/.*/, '20') }),
+    ];
+    const mk = v => [v.m.toLowerCase(), v.i, (v.n.replace(/[^a-zA-Z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'device').slice(0, 63)].join('|');
+    const usedMacs = new Set(leases.map(x => x[1].split('|')[0].toLowerCase()));
+    const known = d.filter(x => x.mac && x.ip && !usedMacs.has(x.mac.toLowerCase()));
+    if (cfg['sys.mode'] == 'ap') {
+      return put(h('h1', {}, 'DHCP & Static Leases'),
+        card('Dumb AP Mode Active',
+          h('p', {}, 'The DHCP server is disabled while in Dumb AP mode. Manage static IP reservations on your main router.'),
+          h('div', { class: 'row' }, h('a', { href: '#prof', class: 'btn' }, 'Operating Mode →'))));
+    }
+    put(h('h1', {}, 'DHCP & Static Leases'),
+      settings('DHCP Server (LAN)', [
+        field('dhcp.on', 'Enable DHCP server', 'check'),
+        h('div', { class: 'form-g' },
+          field('dhcp.first', 'Start offset (last octet)', 'num', { help: 'e.g. 100 → .100' }),
+          field('dhcp.count', 'Pool size (addresses)', 'num', { help: 'e.g. 150 → .100–.249' }),
+          field('dhcp.lease', 'Lease time (seconds)', 'num', { help: 'Default: 43200 (12 hours).' })),
+      ], 'DHCP settings saved.'),
+      card('Static Leases (' + leases.length + ' / 32)',
+        leases.length ? h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' },
+          h('thead', {}, h('tr', {}, h('th', {}, 'Hostname'), h('th', {}, 'MAC Address'), h('th', {}, 'IPv4 Address'), h('th', {}, 'Actions'))),
+          h('tbody', {}, leases.map(([k, r]) => {
+            const p = r.split('|');
+            return h('tr', {},
+              h('td', {}, h('b', {}, p[2])),
+              h('td', { class: 'mono soft' }, p[0]),
+              h('td', { class: 'mono' }, p[1]),
+              h('td', {}, h('details', {}, h('summary', {}, 'Edit'), inner(f(p, r), async v => { await save({ [k]: mk(v) }); show(); }, h('button', { type: 'button', class: 'danger sm', onclick: async () => { await save({ [k]: '' }); show(); } }, 'Delete')))));
+          })))) : h('p', { class: 'help' }, 'No static leases configured yet.'),
+        h('details', { class: 'item' }, h('summary', {}, '+ Add static lease'),
+          known.length > 0 && h('div', { class: 'presets' }, known.slice(0, 8).map(x => h('button', { type: 'button', class: 'plain sm', onclick: e => {
+            const fm = e.target.closest('details').querySelector('form');
+            fm.elements.n.value = (x.name || 'device').replace(/[^a-zA-Z0-9-]+/g, '-').slice(0, 32);
+            fm.elements.m.value = x.mac;
+            fm.elements.i.value = x.ip;
+          } }, '+ ' + (x.name || x.ip)))),
+          inner(f([], ''), async v => { await save({ [free('host')]: mk(v) }); show(); }))));
+  }],
+
   wifi: ['Wireless', async () => {
     st = await api('status');
     const sec = [['mixed', 'WPA2/WPA3 Mixed (recommended)'], ['wpa3', 'WPA3-SAE only'], ['wpa2', 'WPA2-PSK (CCMP AES)']];
@@ -732,7 +778,7 @@ const pages = {
           field('wifi.ssid', 'SSID', 'text', { max: 32 }),
           field('wifi.sec', 'Security', sec),
           field('wifi.key', 'Passphrase', 'pass', { max: 63, help: '8–63 characters.' }),
-          field('wifi.country', 'Regulatory domain', [['US', 'United States (US)'], ['IN', 'India (IN)'], ['DE', 'Germany / EU (DE)'], ['GB', 'United Kingdom (GB)'], ['CA', 'Canada (CA)'], ['AU', 'Australia (AU)'], ['JP', 'Japan (JP)']], { help: 'STA uplink can join country-allowed DFS channels (52–144). AP mode uses non-DFS only.' })),
+          field('wifi.country', 'Regulatory domain', [['US', 'United States (US)'], ['IN', 'India (IN)'], ['DE', 'Germany / EU (DE)'], ['GB', 'United Kingdom (GB)'], ['CA', 'Canada (CA)'], ['AU', 'Australia (AU)'], ['JP', 'Japan (JP)']], { help: 'STA uplink and AP mode can use country-allowed DFS channels (52–144); AP waits ~60 s CAC before transmitting.' })),
         h('div', { class: 'form-g' },
           field('wifi.on2', 'Enable 2.4 GHz radio', 'check'),
           field('wifi.on5', 'Enable 5 GHz radio', 'check')),
@@ -741,7 +787,7 @@ const pages = {
             field('wifi.ssid5', 'Separate 5 GHz SSID', 'text', { max: 32, help: 'Leave blank to use same SSID.' }),
             field('wifi.chan2', '2.4 GHz channel', [['0', 'Auto (recommended)'], ...[...Array(11)].map((_, i) => ['' + (i + 1), 'Channel ' + (i + 1)])], { help: 'Channels 1–3 can underperform on MT7626.' }),
             field('wifi.width2', '2.4 GHz width', [['20', '20 MHz'], ['40', '40 MHz']]),
-            field('wifi.chan5', '5 GHz channel (AP)', [['0', 'Auto (recommended)'], ...['36', '40', '44', '48', '149', '153', '157', '161', '165'].map(c => [c, 'Channel ' + c])], { help: 'Non-DFS channels only in AP mode.' }),
+            field('wifi.chan5', '5 GHz channel (AP)', [['0', 'Auto (recommended)'], ...['36', '40', '44', '48', '52', '56', '60', '64', '100', '104', '108', '112', '116', '120', '124', '128', '132', '136', '140', '144', '149', '153', '157', '161', '165'].map(c => [c, c >= 52 && c <= 144 ? 'Channel ' + c + ' (DFS)' : 'Channel ' + c])], { help: 'DFS channels (52–144) require ~60 s CAC before AP transmit starts.' }),
             field('wifi.width5', '5 GHz width', [['80', '80 MHz'], ['40', '40 MHz'], ['20', '20 MHz']]),
             field('wifi.txp2', '2.4 GHz TX power (dBm, 0 = auto)', 'num', { hint: '0', help: 'Limited to regulatory max. Lower (e.g. 16) to tune roaming overlap.' }),
             field('wifi.txp5', '5 GHz TX power (dBm, 0 = auto)', 'num', { hint: '0', help: 'Limited to regulatory max. 0 = automatic.' }),
@@ -826,7 +872,7 @@ const MENUS = [
   ['Status', ['home', 'dev', 'usteer', 'log', 'diag']],
   ['System', ['sys', 'time', 'zram', 'leds', 'procs', 'startup', 'cron', 'fwup', 'ssh', 'pwr']],
   ['Services', ['dns', 'ddns', 'wol', 'vpn']],
-  ['Network', ['prof', 'net', 'wifi', 'roam', 'fw']],
+  ['Network', ['prof', 'net', 'dhcp', 'wifi', 'roam', 'fw']],
 ];
 const closeMenus = () => document.querySelectorAll('.menu.open').forEach(m => m.classList.remove('open'));
 function renderNav(active) {
