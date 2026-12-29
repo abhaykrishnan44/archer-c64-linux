@@ -186,6 +186,9 @@ pub static DEFS: &[Def] = &[
     d("wg.port", Int(1024, 65535), "51820"),
     d("wg.ip", Cidr4(24, 28), "10.8.0.1/24"),
     d("wg.host", Host, ""),
+    d("ddns.on", Bool, "0"),
+    s("ddns.url", Opt(&Url)),
+    d("ddns.int", Int(5, 1440), "15"),
     i("wg.key", Key32, ""),
     l(
         "wg.peer",

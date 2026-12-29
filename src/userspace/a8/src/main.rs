@@ -89,6 +89,7 @@ fn main() {
             (Some("web"), a) => web::main(a),
             (Some("dns"), _) => dns::main(),
             (Some("blockget"), a) => dns::blockget(a),
+            (Some("ddnsget"), a) => dns::ddnsget(a),
             (Some("radio"), [c]) => radio::main(c),
             (Some("channel"), a @ [_, _, _, _]) => radio::channel(a),
             (Some("resolve"), [h, s]) => dns::resolve(h, s),

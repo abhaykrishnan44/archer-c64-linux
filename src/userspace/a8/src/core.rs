@@ -215,6 +215,10 @@ struct Core {
     wifi_at: Instant,
     lists: Option<Instant>,
     lists_ok: bool,
+    ddns_at: Option<Instant>,
+    ddns_ok: bool,
+    ddns_ip: Option<Ipv4Addr>,
+    ddns_sent_ip: Option<Ipv4Addr>,
     boot: Instant,
     fw_error: bool,
     button: Option<Instant>,
@@ -1960,6 +1964,11 @@ impl Core {
                 let _ = fs::remove_file(crate::dns::LIST);
             }
         }
+        if ch("ddns.") {
+            self.ddns_at = None;
+            self.ddns_ip = None;
+            self.ddns_ok = false;
+        }
         if ch("vpn.host") {
             self.vpn_ep = None
         }
@@ -2083,6 +2092,14 @@ impl Core {
             "session" => done(),
             "status" => ok(self.status()),
             "devices" => ok(self.devices()),
+            "ddnsnow" => {
+                if !self.c.on("ddns.on") || self.c.get("ddns.url").is_empty() {
+                    return (err(400, "enable DDNS and set an HTTPS update URL first"), None);
+                }
+                self.ddns_at = None;
+                self.ddns_ip = None;
+                done()
+            }
             "profiles" => ok(self.profiles_json()),
             "profsave" => {
                 let slot = match a("slot") {
@@ -2690,6 +2707,13 @@ impl Core {
             d.item(&q.end());
         }
         o.raw("radios", &d.end()).s("wifi", &self.wifi);
+        if self.c.on("ddns.on") {
+            let mut dd = Obj::new();
+            dd.b("ok", self.ddns_ok)
+                .s("ip", &self.ddns_ip.map_or(String::new(), |a| a.to_string()))
+                .b("ran", self.ddns_at.is_some());
+            o.raw("ddns", &dd.end());
+        }
         if WITH_ROAMING && self.c.on("wifi.usteer") {
             let mut u = Obj::arr();
             for p in &self.usteer.peers {
@@ -3105,6 +3129,11 @@ impl Core {
         for (n, good) in fin {
             if n == "blockget" {
                 self.lists_ok = good
+            } else if n == "ddnsget" {
+                self.ddns_ok = good;
+                if good {
+                    self.ddns_ip = self.ddns_sent_ip;
+                }
             }
         }
         if self.wifi == "starting" && self.wifi_at.elapsed() > Duration::from_secs(60) {
@@ -3216,6 +3245,30 @@ impl Core {
             let mut a: Vec<String> = vec!["/sbin/a8".into(), "blockget".into(), max.to_string()];
             a.extend(urls);
             self.spawn(a, "blockget", 500);
+        }
+        // Automated DDNS update: runs on WAN IP change, every ddns.int minutes, or retries after 5m on error
+        let ddns_url = self.c.get("ddns.url").to_string();
+        let cur_ip = self.v4.ip.map(|a| a.0);
+        let ip_changed = cur_ip.is_some() && cur_ip != self.ddns_ip;
+        let ddns_wait = if self.ddns_ok {
+            self.c.num("ddns.int").clamp(5, 1440) as u64 * 60
+        } else {
+            300
+        };
+        let ddns_due = self.ddns_at.is_none_or(|t| t.elapsed() > Duration::from_secs(ddns_wait));
+        if self.ready()
+            && !self.ap_mode()
+            && self.c.on("ddns.on")
+            && !ddns_url.is_empty()
+            && self.clock.synced
+            && let Some(wip) = cur_ip
+            && (ip_changed || ddns_due)
+            && !self.once.iter().any(|o| o.1 == "ddnsget")
+        {
+            self.ddns_at = Some(Instant::now());
+            self.ddns_sent_ip = Some(wip);
+            let a = vec!["/sbin/a8".into(), "ddnsget".into(), ddns_url, wip.to_string()];
+            self.spawn(a, "ddnsget", 500);
         }
         // VPN server name: look it up, and again when the tunnel has gone quiet
         if self.c.on("vpn.on")
@@ -3623,6 +3676,10 @@ pub fn main() -> Result<()> {
         wifi_at: t0,
         lists: None,
         lists_ok: false,
+        ddns_at: None,
+        ddns_ok: false,
+        ddns_ip: None,
+        ddns_sent_ip: None,
         boot: t0,
         fw_error: true,
         button: None,

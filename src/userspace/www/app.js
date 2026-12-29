@@ -389,6 +389,29 @@ const pages = {
       ], v => save({ 'dns.block': v['dns.block'], ...lines('dns.list', 4)(v.l), ...lines('dns.deny', 64)(v.d), ...lines('dns.allow', 64)(v.a) })));
   }],
 
+  ddns: ['Dynamic DNS', async () => {
+    st = await api('status');
+    const dd = st.ddns;
+    const state = cfg['ddns.on'] != '1' ? ['idle', 'Disabled'] : !dd || !dd.ran ? ['warn', 'Pending update'] : dd.ok ? ['ok', 'Updated OK'] : ['bad', 'Update failed'];
+    const TEMPLATES = [
+      ['DuckDNS', 'https://www.duckdns.org/update?domains=YOURDOMAIN&token=YOURTOKEN&ip=%IP%'],
+      ['Dynv6', 'https://dynv6.com/api/update?hostname=YOURHOST.dynv6.net&token=YOURTOKEN&ipv4=%IP%'],
+      ['FreeDNS', 'https://freedns.afraid.org/dynamic/update.php?YOURTOKEN'],
+    ];
+    put(h('h1', {}, 'Dynamic DNS (DDNS)'),
+      card('Update Status', h('div', { class: 'wmeta' },
+        h('span', {}, 'State: ', badge(state[0], state[1])),
+        dd && dd.ip && h('span', {}, 'Last updated IP: ', h('b', { class: 'mono' }, dd.ip)),
+        h('span', {}, 'Interval: ', h('b', {}, (cfg['ddns.int'] || '15') + ' min (instant on IP change)'))),
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'sm', onclick: async () => { await api('ddnsnow'); note('DDNS update queued (check System Log).'); } }, 'Update now'))),
+      form('DDNS Webhook (HTTPS GET)', [
+        field('ddns.on', 'Enable automated DDNS updates', 'check'),
+        field('ddns.url', 'Update URL (secret, masked)', 'pass', { max: 200, help: 'HTTPS only. Token stays hidden after saving. Use %IP% as placeholder for current WAN IPv4.' }),
+        h('div', { class: 'presets' }, TEMPLATES.map(([label, url]) => h('button', { type: 'button', class: 'plain sm', onclick: e => { e.target.form.elements['ddns.url'].value = url; e.target.form.elements['ddns.url'].type = 'text'; } }, label + ' template'))),
+        field('ddns.int', 'Refresh interval (minutes, 5–1440)', 'num', { hint: '15' })
+      ], v => save(changed(v), 'DDNS settings saved.')));
+  }],
+
   vpn: ['WireGuard VPN', async () => {
     st = await api('status');
     const seen = k => { const s = (st.wg || []).find(x => x.key == k); return s && s.ago ? 'last handshake ' + ago(s.ago) + ' ago · RX ' + size(s.rx) + ' / TX ' + size(s.tx) : 'waiting for handshake'; };
@@ -397,7 +420,7 @@ const pages = {
       settings('WireGuard Server (Road Warrior)', [
         field('wg.on', 'Enable WireGuard server', 'check'),
         field('wg.port', 'Listen port (UDP)', 'num'),
-        field('wg.host', 'Public hostname / DDNS', 'text', { hint: 'home.duckdns.org', help: 'Enter your Dynamic DNS hostname if your ISP IP changes (leave empty to use current WAN IP). Automated DDNS record updates are not yet built in — update from your main router or server.' }),
+        field('wg.host', 'Public hostname / DDNS', 'text', { hint: 'home.duckdns.org', help: 'Enter your DDNS hostname if your ISP IP changes. Configure automatic updates under Services → Dynamic DNS.' }),
         field('wg.ip', 'Tunnel subnet (CIDR)', 'text')
       ]),
       cfg['wg.on'] == '1' && [card('Authorized Peers', peers.length ? peers.map(([k, r]) => { const p = r.split('|'); return h('div', { class: 'item' }, h('b', {}, p[1]), h('p', { class: 'help' }, seen(p[2])), h('button', { class: 'danger sm', onclick: async () => { if (ask('Revoke peer ' + p[1] + '?')) { await save({ [k]: '' }); show(); } } }, 'Remove')); }) : h('p', { class: 'help' }, 'No peers configured yet.')),
@@ -546,7 +569,7 @@ const pages = {
 const MENUS = [
   ['Status', ['home', 'dev', 'usteer', 'log', 'diag']],
   ['System', ['sys', 'fwup', 'ssh', 'pwr']],
-  ['Services', ['dns', 'vpn']],
+  ['Services', ['dns', 'ddns', 'vpn']],
   ['Network', ['net', 'wifi', 'fw']],
 ];
 const closeMenus = () => document.querySelectorAll('.menu.open').forEach(m => m.classList.remove('open'));

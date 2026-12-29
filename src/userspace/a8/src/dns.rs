@@ -831,6 +831,42 @@ fn fetch(ctx: &Ctx, url: &str, hops: u32, line: &mut dyn FnMut(&str)) -> Result<
     }
     Ok(())
 }
+/// `a8 ddnsget url [wan_ip]`: HTTPS GET DDNS webhook without logging the secret URL/token.
+pub fn ddnsget(args: &[String]) -> Result<()> {
+    sys::drop_to(USER)?;
+    let raw = args.first().ok_or(ErrorKind::InvalidInput)?;
+    let url = if let Some(ip) = args.get(1) {
+        raw.replace("%IP%", ip)
+    } else {
+        raw.clone()
+    };
+    let ctx = Ctx::client().ok_or(ErrorKind::Other)?;
+    let mut first = String::new();
+    match fetch(&ctx, &url, 3, &mut |l| {
+        if first.is_empty() {
+            let t = l.trim();
+            if !t.is_empty() {
+                first = t.chars().take(80).collect();
+            }
+        }
+    }) {
+        Ok(()) => {
+            crate::log(&format!(
+                "DDNS updated{}",
+                if first.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {first}")
+                }
+            ));
+            Ok(())
+        }
+        Err(e) => {
+            crate::log(&format!("DDNS update failed: {e}"));
+            Err(e)
+        }
+    }
+}
 /// `a8 blockget max url...`: download, hash, sort, publish.
 pub fn blockget(args: &[String]) -> Result<()> {
     sys::drop_to(USER)?;
