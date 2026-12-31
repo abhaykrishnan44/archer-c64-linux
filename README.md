@@ -101,7 +101,9 @@ cd archer-c64-linux
 
 ## How this was made
 
-Most of the code and the documentation in this repository was written by an AI model (Claude, by Anthropic) at the direction of Pueblo Internet Publishing LLC. Mistakes are possible, also in the notes.
+**Upstream (`archer-a8-linux`):** Most of the base code and documentation in this repository was written by an AI model (Claude, by Anthropic) at the direction of Pueblo Internet Publishing LLC. Mistakes are possible, also in the notes.
+
+**This fork (`archer-c64-LuCI-style-linux`, branch `c64`):** Extended and maintained by `abhaykrishnan44` with AI assistance (Antigravity / Gemini, Google DeepMind) — adding Archer C64(US) Ver:1.0 hardware testing and the EON `en25qh32` `SECT_4K` flash fix (`0063`), the OpenWrt LuCI-style web UI and live Status Overview, Dumb AP / Router mode switching with 3 saved profiles, routed aux port + optional DNAT alias, same-LAN 2.4 GHz IoT SSID, 802.11r/k/v roaming and native `usteer` UDP peer sync, country/DFS controls, DNS-only + Adblock in Dumb AP mode, HTTP-only low-latency web serving, SNTP/TLS/stability fixes, ARM64 Mac builds, and `build-custom.sh`, while tracking upstream MT7626 and security fixes (`0064`–`0065`, TLS hostname verification, clock/web fixes).
 
 The radio driver builds on Linux's own `mt7615` driver. What was missing was learned from published GPL code, from the Archer C80 port by Castish, and from reverse engineering TP-Link's released firmware for this router. That means: parts of its machine code were disassembled and read, and some parts were run in an emulator to see what they send to the radio.
 
