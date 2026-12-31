@@ -1,6 +1,6 @@
 # Open Linux firmware for the TP-Link Archer C64 v1.0 & Archer A8 v1.6 (MT7626)
 
-> **Fork notice:** [`archer-c64-linux`](https://github.com/abhaykrishnan44/archer-c64-linux) extends upstream [`pueblointernetpublishingllc/archer-a8-linux`](https://github.com/pueblointernetpublishingllc/archer-a8-linux) on branch **`c64`** with **Archer C64(US) Ver:1.0** support, the EON `en25qh32` `SECT_4K` flash fix (patch `0063`), Dumb AP / Router mode switching with 3 saved profiles, routed aux port + optional DNAT alias, same-LAN 2.4 GHz IoT SSID, 802.11r/k/v roaming, native `usteer` UDP peer sync, Country selector + AP/STA DFS support, DNS-only + Adblock in Dumb AP mode, an OpenWrt-style Status Overview dashboard, HTTP-only low-latency web UI, ARM64 Mac builds, and `build-custom.sh`. See **[C64.md](C64.md)** for C64-specific setup and build flags.
+> **Fork notice:** [`archer-c64-linux`](https://github.com/abhaykrishnan44/archer-c64-linux) extends upstream [`pueblointernetpublishingllc/archer-a8-linux`](https://github.com/pueblointernetpublishingllc/archer-a8-linux) on branch **`c64`** with **Archer C64(US) Ver:1.0** support, the EON `en25qh32` `SECT_4K` flash fix (patch `0063`), upstream MT7626 sleeping-station Wi-Fi fixes (patches `0064`–`0065`), Dumb AP / Router mode switching with 3 saved profiles, routed aux port + optional DNAT alias, same-LAN 2.4 GHz IoT SSID, 802.11r/k/v roaming, native `usteer` UDP peer sync, Country selector + AP/STA DFS support, DNS-only + Adblock in Dumb AP mode, an **OpenWrt LuCI-style** web UI & Status Overview dashboard, HTTP-only low-latency web UI, ARM64 Mac builds, and `build-custom.sh`. See **[C64.md](C64.md)** for C64-specific setup and build flags.
 
 A small router firmware for one inexpensive router platform: Linux 6.12 with drivers for the MediaTek MT7626 chip, including its built-in Wi-Fi, and a complete router system that fits into 4 MiB of flash and 32 MiB of memory.
 
@@ -21,7 +21,7 @@ Here: the source code, the kernel patches, the tests, and notes about the hardwa
 
 Not here, on purpose: **finished firmware files.** Wi-Fi needs closed radio software that belongs to MediaTek and TP-Link and may not be passed on. You take it from TP-Link's own firmware download for your router, with a script from this repository. For the same reason, **do not pass on an image that you have built with Wi-Fi.**
 
-## Web UI Preview (`c64` branch)
+## Web UI Preview (`c64` branch — OpenWrt LuCI-style)
 
 *Screenshots rendered with demo data (no personal network details).*
 
@@ -61,7 +61,9 @@ Speeds are single measurements in one home. Yours will differ.
 ## Known problems
 
 - **Versions before 0.3-r8: do not use the wired internet port.** Uploads from a wired computer stopped all wired ports for good within seconds, until a restart. Fixed in patch 0059.
-- **Versions before 0.3-r10: Wi-Fi stops after some minutes** when a device on one of the router's own networks uses power saving, as phones and TVs do. Both bands then send nothing until the Wi-Fi is restarted. Fixed in patch 0061.
+- **Versions before 0.3-r10: Wi-Fi stops after some minutes** when a device on one of the router's own networks uses power saving, as phones and TVs do. Both bands then send nothing until the Wi-Fi is restarted. Fixed in patch 0061, for broadcasts.
+- **Versions before `0.35-c64-dfs` (upstream `0.3-r13`/`r14`): many small packets to one sleeping device could stop Wi-Fi on both bands, or starve other stations.** Fixed in patches `0064` and `0065` (upstream `0063`/`0064`).
+- **Versions before `0.35-c64-dfs` (upstream `0.3-r14`): encrypted name lookups or `https://` block lists entered as a raw IP or single word could skip TLS hostname verification.** Now refused when entered and in `tls_shim.c`.
 - Once, the kernel crashed right after the 2.4 GHz network had been restarted. Patch 0062 closes a gap that fits the crash report. We could not make the crash happen again, so this is not proven.
 - 2.4 GHz channels 1-3 often send badly on this unit. "Automatic" does not choose them.
 - Once in about 38 starts, the router's own 5 GHz network sent no broadcasts until it was switched off and on. The cause is not known.
@@ -91,7 +93,7 @@ cd archer-c64-linux
 |---|---|
 | `C64.md` | Archer C64 v1.0 notes, Dumb AP / 802.11r/k/v / `usteer`, and `build-custom.sh` flags |
 | `build-custom.sh` | feature-toggle builder (`--sqm`, `--wireguard`, `--pppoe`, `--zram`, `--crashlog`, `--ssh`, `--roaming`, `--slim`, `--dry-run`) |
-| `src/kernel/` | 63 patches for Linux 6.12.113 (incl. `0063` for EON `en25qh32` `SECT_4K`), configurations, diagnostic image, tests |
+| `src/kernel/` | 65 patches for Linux 6.12.113 (incl. `0063` for EON `en25qh32` `SECT_4K`, `0064`–`0065` sleeping-station Wi-Fi fixes), configurations, diagnostic image, tests |
 | `src/boot/` | boot stub, the tool that packs an image, tests with a virtual router |
 | `src/userspace/` | the router system: program `a8` (Rust), web page, build scripts, test lab |
 | `src/wifi/` | script that takes the radio software out of TP-Link's download, radio stand-in for tests |

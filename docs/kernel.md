@@ -1,6 +1,6 @@
 # The kernel
 
-Linux 6.12.113 with 62 patches in `src/kernel/patches/`, applied in order.
+Linux 6.12.113 with 65 patches in `src/kernel/patches/`, applied in order.
 
 | Patches | What | From |
 |---|---|---|
@@ -13,6 +13,8 @@ Linux 6.12.113 with 62 patches in `src/kernel/patches/`, applied in order.
 | 0051-0058 | speed | this project |
 | 0059-0060 | a stopped Ethernet transmitter; restart after a crash | this project |
 | 0061-0062 | Wi-Fi that stops when a device sleeps; a half-received burst after a network restart | this project |
+| 0063 | EON `en25qh32` `SECT_4K` flash erase support (Archer C64 v1.0) | `c64` fork |
+| 0064-0065 | sleeping station packet-number cap & round-robin tail requeue (upstream `0063`/`0064`) | upstream |
 
 The MT7626 is a close relative of the MT7629, which Linux knows. Most drivers needed little more than a new name. The hard parts were starting the Ethernet side from cold, and the radio.
 

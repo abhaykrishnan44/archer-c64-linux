@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 'use strict';
-// Router admin UI (OpenWrt LuCI layout). No libraries, no external requests, no inline styles or innerHTML.
+// Router admin UI (OpenWrt LuCI-style layout). No libraries, no external requests, no inline styles or innerHTML.
 const $ = id => document.getElementById(id);
 const h = (tag, a, ...kids) => {
   const e = document.createElement(tag);
@@ -143,8 +143,8 @@ const wifiState = () => st.wifi && h('div', { class: 'msg' }, st.wifi == 'starti
 // --- Blocklist presets (daily auto-update built into a8 dns.rs) -------------------------------
 const ADBLOCK_PRESETS = [
   ['AdGuard DNS Filter', 'https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt'],
-  ['HaGeZi Light', 'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/light.txt'],
-  ['HaGeZi Multi Normal', 'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/multi.txt'],
+  ['HaGeZi Light', 'https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/light-onlydomains.txt'],
+  ['HaGeZi Multi Normal', 'https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/multi-onlydomains.txt'],
   ['OISD Small', 'https://small.oisd.nl/domainswild'],
   ['StevenBlack Hosts', 'https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts'],
 ];

@@ -1,6 +1,6 @@
 # Wi-Fi
 
-The radio of the MT7626 runs with Linux's own `mt76` driver, module `mt7615`, and patches 0034-0036, 0042-0044, 0047, 0049, 0053, 0058, 0061 and 0062. On the real router both bands work at the same time, as access point (WPA3 on 2.4 GHz) and as client of another network (WPA2 on 5 GHz).
+The radio of the MT7626 runs with Linux's own `mt76` driver, module `mt7615`, and patches 0034-0036, 0042-0044, 0047, 0049, 0053, 0058, 0061, 0062, 0064 and 0065 (upstream `0063`/`0064`, renumbered after our `0063` flash patch). On the real router both bands work at the same time, as access point (WPA3 on 2.4 GHz) and as client of another network (WPA2 on 5 GHz).
 
 Comments in the code say how each fact is known: PROVEN, VENDOR (from TP-Link's released firmware: read in its disassembled machine code, or seen while running parts of it in an emulator), or INFERRED.
 
@@ -25,6 +25,10 @@ Comments in the code say how each fact is known: PROVEN, VENDOR (from TP-Link's 
 **A client joins, but no data passes.** The firmware leaves the normal queues of every new station entry switched off (0x82060260, one bit per entry) and paused (0x82060360). Frames are taken from the ring and never sent. Only management frames get through. The driver must clear both bits after adding a station.
 
 **After some minutes nothing is sent any more, on both bands.** As soon as one station sleeps, the firmware pauses the table entry that sends to everybody (0x8206036c, entries 126 and 127), and does not open it after the beacon. The broadcasts pile up in the chip. When they have used all 512 packet numbers, which both bands share, sending stops for good, while receiving goes on. With one broadcast or two per second that takes 5 to 7 minutes. The driver now opens the entries again ten times a second (patch 0061). Sleeping stations would then miss broadcasts, because the firmware marks waiting broadcasts in the wrong beacon. So hostapd sends IPv4, IPv6 and ARP broadcasts to each station by itself (`multicast_to_unicast=1`); those wait for a sleeping station as they should.
+
+**The same happens with packets for one sleeping station.** The chip keeps them, and mac80211 limits them by airtime only: a small packet counts as a few microseconds, so more than a thousand may wait. With 10 small packets per second to one sleeping computer, sending stopped on both bands within a minute. Since patch 0064 (upstream 0063), a client that has taken nothing for 100 ms may hold at most a quarter of the packet numbers still free (awake clients need more for full speed). Since patch 0065 (upstream 0064), a client at its limit goes to the end of the send list instead of stopping the round for other clients on its band.
+
+A MediaTek MT7922 client with power saving on can still receive beacons announcing waiting packets without fetching them, on another router too; `iw dev NAME set power_save off` helps on Linux clients with that card. A phone (Galaxy S9) in deep sleep answers within 0.3 s in the median and 4.4 s at most.
 
 **The short guard interval** is ignored when it is only set in the station command. The driver writes the bits into the station table together with the rates.
 

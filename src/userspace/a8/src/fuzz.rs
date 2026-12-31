@@ -4,6 +4,7 @@
 //! an extra line into a generated configuration file.
 use crate::conf::{Conf, DEFS};
 use crate::*;
+use std::net::Ipv4Addr;
 
 struct R(u64);
 impl R {

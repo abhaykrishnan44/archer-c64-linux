@@ -1003,7 +1003,9 @@ mod tests {
             ("@@||ok.com^", None),
             ("0.0.0.0 0.0.0.0", None),
             ("localhost", None),
-            ("||a.com^$third-party", None),
+            ("||a.com^$third-party", Some("a.com")),
+            ("||a.com^$badfilter", None),
+            ("||a.com^$dnsrewrite=NOERROR", None),
             ("a b c", None),
         ] {
             assert_eq!(list_line(l).as_deref(), w, "{l}")
