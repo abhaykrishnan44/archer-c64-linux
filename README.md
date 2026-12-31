@@ -1,6 +1,6 @@
 # Open Linux firmware for the TP-Link Archer C64 v1.0 & Archer A8 v1.6 (MT7626)
 
-> **Fork notice:** [`archer-c64-linux`](https://github.com/abhaykrishnan44/archer-c64-linux) extends upstream [`pueblointernetpublishingllc/archer-a8-linux`](https://github.com/pueblointernetpublishingllc/archer-a8-linux) on branch **`c64`** with **Archer C64(US) Ver:1.0** support, the EON `en25qh32` `SECT_4K` flash fix (patch `0063`), Dumb AP / Router mode switching, 802.11r/k/v roaming, native `usteer` UDP peer sync, Country selector + STA-only DFS uplink, an OpenWrt-style Status Overview dashboard, ARM64 Mac builds, and `build-custom.sh`. See **[C64.md](C64.md)** for C64-specific setup and build flags.
+> **Fork notice:** [`archer-c64-linux`](https://github.com/abhaykrishnan44/archer-c64-linux) extends upstream [`pueblointernetpublishingllc/archer-a8-linux`](https://github.com/pueblointernetpublishingllc/archer-a8-linux) on branch **`c64`** with **Archer C64(US) Ver:1.0** support, the EON `en25qh32` `SECT_4K` flash fix (patch `0063`), Dumb AP / Router mode switching with 3 saved profiles, routed aux port + optional DNAT alias, same-LAN 2.4 GHz IoT SSID, 802.11r/k/v roaming, native `usteer` UDP peer sync, Country selector + AP/STA DFS support, DNS-only + Adblock in Dumb AP mode, an OpenWrt-style Status Overview dashboard, HTTP-only low-latency web UI, ARM64 Mac builds, and `build-custom.sh`. See **[C64.md](C64.md)** for C64-specific setup and build flags.
 
 A small router firmware for one inexpensive router platform: Linux 6.12 with drivers for the MediaTek MT7626 chip, including its built-in Wi-Fi, and a complete router system that fits into 4 MiB of flash and 32 MiB of memory.
 
@@ -20,6 +20,22 @@ A small router firmware for one inexpensive router platform: Linux 6.12 with dri
 Here: the source code, the kernel patches, the tests, and notes about the hardware.
 
 Not here, on purpose: **finished firmware files.** Wi-Fi needs closed radio software that belongs to MediaTek and TP-Link and may not be passed on. You take it from TP-Link's own firmware download for your router, with a script from this repository. For the same reason, **do not pass on an image that you have built with Wi-Fi.**
+
+## Web UI Preview (`c64` branch)
+
+*Screenshots rendered with demo data (no personal network details).*
+
+### Status Overview
+![Status Overview](docs/screenshots/overview.png)
+
+### Mode & Saved Profiles (3 slots)
+![Mode and Saved Profiles](docs/screenshots/profiles.png)
+
+### DNS & Adblock (DoT + AdGuard + AP-mode toggle)
+![DNS and Adblock](docs/screenshots/dns-adblock.png)
+
+### Wireless & IoT Network
+![Wireless and IoT Network](docs/screenshots/wireless.png)
 
 ## What works
 
