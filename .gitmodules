@@ -1,0 +1,3 @@
+[submodule "src/userspace/www"]
+	path = src/userspace/www
+	url = https://github.com/abhaykrishnan44/archer-router-ui.git
