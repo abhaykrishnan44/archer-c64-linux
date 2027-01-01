@@ -62,7 +62,7 @@ Last updated: **2027-01-02** (branch **`c64`**, target hardware: **TP-Link Arche
 3. **Linux `6.12.123` upstream bump (`001d9f3`):** intentionally skipped for now; C64 runs stably on `6.12.113`.
 4. **ZRam save toast wording in `archer-router-ui` (`c880c81`):** says `"ZRam settings saved and applied."` even though C64 saves ZRam prefs for reference / future boot scripts (keep coordinated with `archer-ax10-linux` before changing).
 5. **Fresh-clone `git am` header on patch `0063`:** `0063-mtd-spi-nor-eon-add-SECT_4K-for-en25qh32.patch` is a plain diff without `From:`/`Subject:` headers; `git apply` works, while `setup.sh`'s `git am` prefers mbox headers.
-*(Note: earlier `lan1` `Link is Down` events in `dmesg` were from a Mac sleeping/unplugging during testing, not a hardware fault.)*
+*(Note: earlier `lan1` `Link is Down` events in `dmesg` were from a Mac sleeping/unplugging via a Thunderbolt 4 dock during testing — further testing without the TB4 dock is needed to completely rule out any link/hardware issue.)*
 
 ## Recommended Next Steps
 
