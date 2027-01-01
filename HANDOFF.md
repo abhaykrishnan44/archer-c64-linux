@@ -1,0 +1,71 @@
+# HANDOFF.md — Project State & Next Steps
+
+Last updated: **2027-01-02** (branch **`c64`**, target hardware: **TP-Link Archer C64(US) Ver:1.0**).
+
+## Hardware & Constraints
+
+- **SoC:** MediaTek MT7626 (single-core Cortex-A7, **no FPU**)
+- **RAM:** 32 MiB (~25.8 MiB usable, ~13.5 MiB free at idle in Dumb AP mode, 12 MiB ZRam `lzo-rle`)
+- **Flash:** 4 MiB EON `en25qh32` SPI-NOR (requires patch `0063` `SECT_4K` so `firmware` + `config` are writable)
+- **Switch:** Realtek RTL8367S (`wan`, `lan1`–`lan4`)
+- **Firmware size budget:** `3,944,448` B limit (`208,896` B free on `0.37-c64-dfs-full`)
+- **Kernel:** Linux `6.12.113` with 65 patches (`0001`–`0062` upstream base, `0063` EON `SECT_4K`, `0064`–`0065` upstream MT7626 sleeping-station fixes)
+
+## What Is Implemented & Verified
+
+- **Shared OpenWrt LuCI-style Web UI (`src/userspace/www` → `archer-router-ui` submodule):**
+  - Pinned at `c880c81` (device-aware LEDs, ZRam config, firmware limit; C64 defaults to 3 profile slots and hides extender mode).
+  - `src/userspace/a8/build.rs` watches `index.html`, `icon.svg`, `app.js`, and `app.css` explicitly.
+  - HTTP-only `a8 web` (no `:443` listener — avoids single-core TLS stalls), `Keep-Alive: timeout=60`, hardened `AbortController` polling.
+- **Operating Modes & Profiles:**
+  - Dumb AP (bridges WAN+LAN into `br-lan`, optional `dns.ap` toggle for DNS-only + Adblock) and Router / Wi-Fi Repeater.
+  - 3 saved profile slots (`prof.0`–`prof.2`).
+  - Optional detached routed aux port (`aux.*`, e.g. `lan2` with masquerade) and optional `br-lan` DNAT alias + hairpin.
+  - Optional same-LAN 2.4 GHz IoT SSID (`iot.*`, plain WPA2-PSK CCMP, no 802.11r/k/v or PMF).
+- **Roaming & `usteer` (`src/userspace/a8/src/usteer.rs`):**
+  - 802.11r/k/v in `hostapd` (`CONFIG_IEEE80211R=y`, `CONFIG_WNM=y`, `ft_psk_generate_local=1`, `nas_identifier`, `rrm_neighbor_report=1`, `rrm_beacon_report=1`, `bss_transition=1`).
+  - Native Rust `usteer` UDP peer client/announcer (`16720/udp`, `libubox` `blob_attr`/`blobmsg` TLV).
+  - **`0.37` fixes:**
+    - Tracks per-radio station disconnects and announces `STA_CONNECTED = 0` with real `STA_SEEN`, `STA_LAST_CONNECTED`, and 15 s `STA_TIMEOUT` (instead of silently dropping clients while leaving ghosts stuck as `connected: true` for 60 s on OpenWrt peers).
+    - Counts only `connected == true` stations in `NODE_N_ASSOC`.
+    - Encodes and decodes `APMSG_NODE_RRM_NR` (`id = 8`, `blobmsg` array of `[bssid, ssid, nr_hex]`) and syncs peer + cross-band 802.11k neighbor reports into `hostapd` via `SET_NEIGHBOR` / `REMOVE_NEIGHBOR`.
+- **DNS, Adblock, TLS & Clock:**
+  - DoT upstream resolver (`SecureTrust_CA` included for cross-signed Cloudflare `1.1.1.1:853`).
+  - TLS hostname check enforced (`tls_shim.c` + `conf.rs` `provable()`/`servers()`).
+  - Daily blocklist updater (`ADBLOCK_PRESETS` uses verified `cdn.jsdelivr.net` wildcard URLs for HaGeZi Light & Multi Normal; `raw.githubusercontent.com` returned `404`).
+  - Non-blocking cached 300 ms UDP `resolve_a()` for SNTP (fixed ~78 s periodic UI stalls).
+  - Two-server SNTP vote + daily and pre-reboot `time.last` persistence even without NTP sync.
+- **System Features:** LED control (verified C64 mapping), ZRam status/config, mini-cron, Wake on LAN, DDNS (URL passed via unlinked `0600` stdin file), process list, service toggles, static DHCP leases, per-port link speed/duplex, CPU/RX-TX 10-minute sparklines.
+- **Tests & Upstream Tracking:**
+  - Rust unit tests run via `src/userspace/rk ./test-host.sh` (all passing).
+  - `src/userspace/test/hub.sh` + `docker/Dockerfile.hub` added for management tunnel hub firewall testing.
+  - Latest source-only GitHub release tag prior to `0.37`: `v0.35-c64-dfs-full` (no `.bin` attached per licensing).
+
+## Key Files
+
+| Area | File(s) |
+|---|---|
+| Core daemon, ticks, HTTP API, `tick_usteer` | `src/userspace/a8/src/core.rs` |
+| Config schema, validation, TLS hostname check | `src/userspace/a8/src/conf.rs` |
+| Native `usteer` UDP TLV + `rrm_nr` + STA tracking | `src/userspace/a8/src/usteer.rs` |
+| `hostapd`, `dnsmasq`, `dropbear`, `wan`, hex helpers | `src/userspace/a8/src/svc.rs` |
+| HTTP server & upload drain | `src/userspace/a8/src/web.rs` |
+| TLS C shim & CA roots | `src/userspace/a8/c/tls_shim.c`, `src/userspace/mkroots.py` |
+| DNS proxy & Adblock parser | `src/userspace/a8/src/dns.rs` |
+| Web UI embedding | `src/userspace/a8/build.rs`, `src/userspace/www/` (submodule) |
+| Kernel patches | `src/kernel/patches/0063-*.patch`, `0064-*.patch`, `0065-*.patch` |
+
+## Known Issues & Follow-Ups
+
+1. **Active `BSS_TM_REQ` steering:** `usteer.rs` currently shares station state and 802.11k `rrm_nr` neighbor reports, leaving active client steering to OpenWrt peers and clients themselves.
+2. **One client flapping in home environment:** one Wi-Fi device repeatedly hit inactivity/local-deauth on both C64 and OpenWrt APs every ~16–25 s (likely client power-save/roaming behavior; verify after `0.37` `usteer` fixes settle).
+3. **Linux `6.12.123` upstream bump (`001d9f3`):** intentionally skipped for now; C64 runs stably on `6.12.113`.
+4. **ZRam save toast wording in `archer-router-ui` (`c880c81`):** says `"ZRam settings saved and applied."` even though C64 saves ZRam prefs for reference / future boot scripts (keep coordinated with `archer-ax10-linux` before changing).
+5. **Fresh-clone `git am` header on patch `0063`:** `0063-mtd-spi-nor-eon-add-SECT_4K-for-en25qh32.patch` is a plain diff without `From:`/`Subject:` headers; `git apply` works, while `setup.sh`'s `git am` prefers mbox headers.
+*(Note: earlier `lan1` `Link is Down` events in `dmesg` were from a Mac sleeping/unplugging during testing, not a hardware fault.)*
+
+## Recommended Next Steps
+
+- Monitor `ubus call usteer get_clients` and `remote_info` on peer OpenWrt APs to confirm `0.37` clears disconnected clients promptly and propagates `rrm_nr` cleanly.
+- Optionally add mbox headers to patch `0063` so `./setup.sh` works completely hands-off on a fresh clone.
+- Check `upstream/main` (`archer-a8-linux`) periodically for new MT7626 or security fixes beyond `705e683`.

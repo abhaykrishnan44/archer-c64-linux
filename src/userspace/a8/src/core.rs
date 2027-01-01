@@ -943,22 +943,47 @@ impl Core {
             } else {
                 self.c.get("wifi.ssid")
             };
-            let stas = crate::radio::peers(l.idx)
+            let live: Vec<([u8; 6], i32)> = crate::radio::peers(l.idx)
                 .into_iter()
-                .map(|(m, s, _)| crate::usteer::LocalSta { mac: m, signal: s })
+                .map(|(m, s, _)| (m, s))
                 .collect();
+            let node_name = format!("{host}.{}", r.dev);
+            let stas = self.usteer.track_stas(&node_name, &live, Instant::now());
+            let oc = crate::usteer::op_class(ch);
+            let nr_hex = crate::usteer::build_nr_hex(l.mac, oc, ch, r.five);
             nodes.push(crate::usteer::LocalNode {
-                name: format!("{host}.{}", r.dev),
+                name: node_name,
                 ssid: ssid.to_string(),
                 bssid: l.mac,
                 freq: crate::usteer::freq_mhz(ch),
                 channel: ch,
-                op_class: crate::usteer::op_class(ch),
+                op_class: oc,
                 max_assoc: 40,
+                nr_hex,
                 stas,
             });
         }
         self.usteer.broadcast(bcast, &nodes);
+        // Sync 802.11k neighbor reports (other local band + remote usteer peers) into hostapd
+        for n in &nodes {
+            let Some(dev) = n.name.rsplit('.').next() else {
+                continue;
+            };
+            let mut desired: Vec<([u8; 6], String, String)> = Vec::new();
+            for other in &nodes {
+                if other.bssid != n.bssid && other.ssid == n.ssid && !other.nr_hex.is_empty() {
+                    desired.push((other.bssid, other.ssid.clone(), other.nr_hex.clone()));
+                }
+            }
+            for p in &self.usteer.peers {
+                if p.bssid != n.bssid && p.ssid == n.ssid && !p.nr_hex.is_empty() {
+                    desired.push((p.bssid, p.ssid.clone(), p.nr_hex.clone()));
+                }
+            }
+            for cmd in self.usteer.diff_neighbors(dev, &desired) {
+                let _ = ctl("/run/hostapd", dev, &cmd);
+            }
+        }
     }
     fn listen(&mut self) {
         if !self.up() || self.v4.clash || self.later.is_some() {

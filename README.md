@@ -94,6 +94,8 @@ cd archer-c64-linux
 | | |
 |---|---|
 | `C64.md` | Archer C64 v1.0 notes, Dumb AP / 802.11r/k/v / `usteer`, and `build-custom.sh` flags |
+| `AGENTS.md` | contributor & AI agent rules, build/test commands, and safety constraints |
+| `HANDOFF.md` | current fork state, architecture map, known issues, and next steps |
 | `build-custom.sh` | feature-toggle builder (`--sqm`, `--wireguard`, `--pppoe`, `--zram`, `--crashlog`, `--ssh`, `--roaming`, `--slim`, `--dry-run`) |
 | `src/kernel/` | 65 patches for Linux 6.12.113 (incl. `0063` for EON `en25qh32` `SECT_4K`, `0064`–`0065` sleeping-station Wi-Fi fixes), configurations, diagnostic image, tests |
 | `src/boot/` | boot stub, the tool that packs an image, tests with a virtual router |
