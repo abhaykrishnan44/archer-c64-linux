@@ -35,7 +35,7 @@ Last updated: **2027-01-02** (branch **`c64`**, target hardware: **TP-Link Arche
   - Daily blocklist updater (`ADBLOCK_PRESETS` uses verified `cdn.jsdelivr.net` wildcard URLs for HaGeZi Light & Multi Normal; `raw.githubusercontent.com` returned `404`).
   - Non-blocking cached 300 ms UDP `resolve_a()` for SNTP (fixed ~78 s periodic UI stalls).
   - Two-server SNTP vote + daily and pre-reboot `time.last` persistence even without NTP sync.
-- **System Features:** LED control (verified C64 mapping), ZRam status/config, mini-cron, Wake on LAN, DDNS (URL passed via unlinked `0600` stdin file), process list, service toggles, static DHCP leases, per-port link speed/duplex, CPU/RX-TX 10-minute sparklines.
+- **System Features:** LED control (verified C64 mapping, plus kernel `netdev` `activity` blink-on-traffic mode for Wi-Fi/LAN/WAN), ZRam status/config, mini-cron, Wake on LAN, DDNS (URL passed via unlinked `0600` stdin file), process list, service toggles, static DHCP leases, per-port link speed/duplex, CPU/RX-TX 10-minute sparklines.
 - **Tests & Upstream Tracking:**
   - Rust unit tests run via `src/userspace/rk ./test-host.sh` (all passing).
   - `src/userspace/test/hub.sh` + `docker/Dockerfile.hub` added for management tunnel hub firewall testing.

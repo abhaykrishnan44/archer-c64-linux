@@ -278,6 +278,7 @@ struct Core {
     prove: Option<Instant>,
     noradio: bool,
     lamps: [u8; 6],
+    lamp_dev: [String; 6],
     /** own networks on the air: 2.4, 5 GHz */
     air: [bool; 2],
 }
@@ -752,7 +753,10 @@ impl Core {
     // --- front lights -----
     /// 0 off, 1 on, 2 slow blinking, 3 blinking. Written only when it changes; a write that failed is tried again.
     fn lamp(&mut self, i: usize, mode: u8) {
-        if self.lamps[i] == mode {
+        self.lamp_on(i, mode, "");
+    }
+    fn lamp_on(&mut self, i: usize, mode: u8, dev: &str) {
+        if self.lamps[i] == mode && (mode != 4 || self.lamp_dev[i] == dev) {
             return;
         }
         let p = format!(
@@ -769,13 +773,32 @@ impl Core {
         let w = |f: &str, v: &str| fs::write(format!("{p}/{f}"), v);
         let r = if mode < 2 {
             w("trigger", "none").and_then(|_| w("brightness", if mode == 1 { "1" } else { "0" }))
+        } else if mode == 4 {
+            w("trigger", "netdev")
+                .and_then(|_| w("device_name", dev))
+                .and_then(|_| w("link", "1"))
+                .and_then(|_| w("tx", "1"))
+                .and_then(|_| w("rx", "1"))
+                .map(|_| {
+                    let _ = w("interval", "50");
+                })
         } else {
             let t = if mode == 2 { "1000" } else { "250" };
             w("trigger", "timer")
                 .and_then(|_| w("delay_on", t))
                 .and_then(|_| w("delay_off", t))
         };
-        self.lamps[i] = if r.is_ok() { mode } else { 9 };
+        if r.is_ok() {
+            self.lamps[i] = mode;
+            self.lamp_dev[i] = if mode == 4 {
+                dev.to_string()
+            } else {
+                String::new()
+            };
+        } else {
+            self.lamps[i] = 9;
+            self.lamp_dev[i].clear();
+        }
     }
     /// What each light should say, taken from what really runs.
     fn lights(&mut self) {
@@ -814,6 +837,7 @@ impl Core {
             match self.c.get(key) {
                 "on" => 1,
                 "off" => 0,
+                "activity" => 4,
                 _ => auto_mode,
             }
         };
@@ -831,22 +855,40 @@ impl Core {
         let (m4, m5) = match wan_mode {
             "off" => (0, 0),
             "on" => (1, 0),
+            "activity" => (4, 0),
             _ => {
                 let other = self.carrier && !good;
                 if good { (1, 0) } else { (0, other as u8) }
             }
         };
-        self.lamp(0, m0);
-        self.lamp(1, m1);
-        self.lamp(2, m2);
-        self.lamp(3, m3);
-        // WAN LED pair: turn off the inactive color first
-        if m4 == 1 {
-            self.lamp(5, 0);
-            self.lamp(4, 1);
+        let w2_dev = if self.up() && self.c.get("uplink.band") != "5" {
+            "uplink"
         } else {
-            self.lamp(4, 0);
-            self.lamp(5, m5);
+            "wlan0"
+        };
+        let w5_dev = if self.up() && self.c.get("uplink.band") == "5" {
+            "uplink"
+        } else {
+            "wlan1"
+        };
+        let wan_dev = if self.ap_mode() {
+            "br-lan".to_string()
+        } else if self.up() {
+            "uplink".to_string()
+        } else {
+            self.phys.clone()
+        };
+        self.lamp_on(0, m0, "");
+        self.lamp_on(1, m1, w2_dev);
+        self.lamp_on(2, m2, w5_dev);
+        self.lamp_on(3, m3, "br-lan");
+        // WAN LED pair: turn off the inactive color first
+        if m4 == 1 || m4 == 4 {
+            self.lamp_on(5, 0, "");
+            self.lamp_on(4, m4, &wan_dev);
+        } else {
+            self.lamp_on(4, 0, "");
+            self.lamp_on(5, m5, "");
         }
     }
     /// Does the internet work, not just the connection to the next router? A public time server is asked once a minute;
@@ -4476,6 +4518,7 @@ pub fn main() -> Result<()> {
         deaf: Deaf::default(),
         prove: None,
         lamps: [9; 6],
+        lamp_dev: Default::default(),
         air: [false; 2],
         noradio: fs::read_to_string("/proc/cmdline")
             .unwrap_or_default()
