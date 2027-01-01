@@ -77,8 +77,10 @@ Speeds are single measurements in one home. Yours will differ.
 [docs/building.md](docs/building.md) and **[C64.md](C64.md)** have the steps. In short:
 
 ```bash
-git clone -b c64 https://github.com/abhaykrishnan44/archer-c64-linux.git
+git clone --recurse-submodules -b c64 https://github.com/abhaykrishnan44/archer-c64-linux.git
 cd archer-c64-linux
+# For existing clones made before the UI submodule split:
+# git submodule update --init --recursive
 ./setup.sh
 # put TP-Link's stock A8 v1 240812 zip at stock/fw.zip
 ./build-custom.sh          # full image -> build/out/a8-router-<ver>-full.bin
@@ -95,7 +97,7 @@ cd archer-c64-linux
 | `build-custom.sh` | feature-toggle builder (`--sqm`, `--wireguard`, `--pppoe`, `--zram`, `--crashlog`, `--ssh`, `--roaming`, `--slim`, `--dry-run`) |
 | `src/kernel/` | 65 patches for Linux 6.12.113 (incl. `0063` for EON `en25qh32` `SECT_4K`, `0064`–`0065` sleeping-station Wi-Fi fixes), configurations, diagnostic image, tests |
 | `src/boot/` | boot stub, the tool that packs an image, tests with a virtual router |
-| `src/userspace/` | the router system: program `a8` (Rust), web page, build scripts, test lab |
+| `src/userspace/` | the router system: program `a8` (Rust), build scripts, test lab; `src/userspace/www/` is a git submodule linking [`archer-router-ui`](https://github.com/abhaykrishnan44/archer-router-ui) |
 | `src/wifi/` | script that takes the radio software out of TP-Link's download, radio stand-in for tests |
 | `docs/` | [building](docs/building.md), [boot and recovery](docs/boot.md), [hardware](docs/hardware.md), [kernel](docs/kernel.md), [Wi-Fi](docs/wifi.md), [router system](docs/userspace.md) |
 

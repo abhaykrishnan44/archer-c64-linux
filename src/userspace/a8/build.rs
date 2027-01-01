@@ -12,6 +12,9 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=../www");
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
+    for name in ["index.html", "icon.svg", "app.js", "app.css"] {
+        println!("cargo:rerun-if-changed=../www/{name}");
+    }
     for name in ["app.js", "app.css"] {
         let src = format!("../www/{name}");
         let dst = format!("{out}/{name}.gz");
