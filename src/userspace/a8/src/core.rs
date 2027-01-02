@@ -3483,6 +3483,13 @@ impl Core {
                 .and_then(|s| s.trim().parse().ok())
                 .unwrap_or(0),
         );
+        o.n(
+            "conns_max",
+            fs::read_to_string("/proc/sys/net/netfilter/nf_conntrack_max")
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(6144),
+        );
         let st: Vec<u64> = fs::read_to_string("/run/dns/stat")
             .unwrap_or_default()
             .split(' ')
