@@ -756,7 +756,8 @@ impl Core {
         self.lamp_on(i, mode, "");
     }
     fn lamp_on(&mut self, i: usize, mode: u8, dev: &str) {
-        if self.lamps[i] == mode && (mode != 4 || self.lamp_dev[i] == dev) {
+        let is_act = mode == 4 || mode == 5;
+        if self.lamps[i] == mode && (!is_act || self.lamp_dev[i] == dev) {
             return;
         }
         let p = format!(
@@ -773,10 +774,12 @@ impl Core {
         let w = |f: &str, v: &str| fs::write(format!("{p}/{f}"), v);
         let r = if mode < 2 {
             w("trigger", "none").and_then(|_| w("brightness", if mode == 1 { "1" } else { "0" }))
-        } else if mode == 4 {
+        } else if is_act {
+            // mode 4 = ON when idle (blink OFF on traffic); mode 5 = inverted (OFF when idle, blink ON on traffic)
+            let link = if mode == 5 { "0" } else { "1" };
             w("trigger", "netdev")
                 .and_then(|_| w("device_name", dev))
-                .and_then(|_| w("link", "1"))
+                .and_then(|_| w("link", link))
                 .and_then(|_| w("tx", "1"))
                 .and_then(|_| w("rx", "1"))
                 .map(|_| {
@@ -790,7 +793,7 @@ impl Core {
         };
         if r.is_ok() {
             self.lamps[i] = mode;
-            self.lamp_dev[i] = if mode == 4 {
+            self.lamp_dev[i] = if is_act {
                 dev.to_string()
             } else {
                 String::new()
@@ -830,6 +833,7 @@ impl Core {
             && self.wifi != "starting";
         let good = self.carrier && self.online();
         let all_on = self.c.on("led.on");
+        let act_mode = if self.c.on("led.act_inv") { 5 } else { 4 };
         let ov = |key: &str, auto_mode: u8| -> u8 {
             if !all_on {
                 return 0;
@@ -837,7 +841,7 @@ impl Core {
             match self.c.get(key) {
                 "on" => 1,
                 "off" => 0,
-                "activity" => 4,
+                "activity" => act_mode,
                 _ => auto_mode,
             }
         };
@@ -855,7 +859,7 @@ impl Core {
         let (m4, m5) = match wan_mode {
             "off" => (0, 0),
             "on" => (1, 0),
-            "activity" => (4, 0),
+            "activity" => (act_mode, 0),
             _ => {
                 let other = self.carrier && !good;
                 if good { (1, 0) } else { (0, other as u8) }
@@ -883,7 +887,7 @@ impl Core {
         self.lamp_on(2, m2, w5_dev);
         self.lamp_on(3, m3, "br-lan");
         // WAN LED pair: turn off the inactive color first
-        if m4 == 1 || m4 == 4 {
+        if m4 == 1 || m4 == 4 || m4 == 5 {
             self.lamp_on(5, 0, "");
             self.lamp_on(4, m4, &wan_dev);
         } else {
@@ -948,8 +952,7 @@ impl Core {
         self.join.on = on;
         on
     }
-    /// Joined, but the next router no longer answers, not even with its hardware address: then the radio is stuck, here or
-    /// there. A dead internet behind a router that answers is not a reason. Nobody may be near to switch it off and on.
+    /// Native OpenWrt `usteer` UDP peer sync & 802.11k neighbor reports (Dumb AP mode).
     fn tick_usteer(&mut self) {
         if !(WITH_ROAMING && self.ap_mode() && self.c.on("wifi.usteer")) {
             self.usteer.stop();
@@ -1027,6 +1030,8 @@ impl Core {
             }
         }
     }
+    /// Joined, but the next router no longer answers, not even with its hardware address: then the radio is stuck, here or
+    /// there. A dead internet behind a router that answers is not a reason. Nobody may be near to switch it off and on.
     fn listen(&mut self) {
         if !self.up() || self.v4.clash || self.later.is_some() {
             self.deaf = Deaf::default();
@@ -2354,6 +2359,66 @@ impl Core {
             "session" => done(),
             "status" => ok(self.status()),
             "devices" => ok(self.devices()),
+            "wifiscan" => {
+                let band = a("band");
+                let fresh = a("fresh") == "1";
+                let mut devs: Vec<String> = self
+                    .radios
+                    .iter()
+                    .filter(|r| match band {
+                        "2" => !r.five,
+                        "5" => r.five,
+                        _ => true,
+                    })
+                    .map(|r| r.dev.clone())
+                    .collect();
+                if self.up() {
+                    let up_band = self.c.get("uplink.band");
+                    if band == "all" || band.is_empty() || band == up_band {
+                        if fresh {
+                            let _ = ctl("/run/uplink", "uplink", "SCAN");
+                        }
+                        if !devs.iter().any(|d| d == "uplink") {
+                            devs.push("uplink".into());
+                        }
+                    }
+                }
+                let mut note_s = String::new();
+                if fresh {
+                    let mut triggered = false;
+                    for d in &devs {
+                        if d != "uplink" && crate::radio::trigger_scan(d).is_ok() {
+                            triggered = true;
+                        } else if d == "uplink" {
+                            triggered = true;
+                        }
+                    }
+                    if !triggered {
+                        note_s = "active scan unavailable on current radio state; showing cached results".into();
+                    }
+                }
+                let refs: Vec<&str> = devs.iter().map(String::as_str).collect();
+                let aps = crate::radio::scan_results(&refs);
+                let mut arr = Obj::arr();
+                for ap in aps {
+                    let mut q = Obj::new();
+                    q.s("ssid", &ap.ssid)
+                        .s("bssid", &ap.bssid)
+                        .s("band", ap.band)
+                        .n("chan", ap.chan as u64)
+                        .n("freq", ap.freq as u64)
+                        .raw("signal", &ap.signal.to_string())
+                        .s("sec", &ap.sec)
+                        .b("enc", ap.enc);
+                    arr.item(&q.end());
+                }
+                let mut o = Obj::new();
+                o.raw("aps", &arr.end()).b("scanning", fresh);
+                if !note_s.is_empty() {
+                    o.s("note", &note_s);
+                }
+                ok(o.end())
+            }
             "ntpnow" => {
                 self.clock.next = Instant::now();
                 self.clock.wait = 4;

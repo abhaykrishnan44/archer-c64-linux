@@ -345,6 +345,145 @@ fn survey(b: &[u8]) -> Option<(u32, u64, u64)> {
     let g = |t: u16| Attrs(s).find(|x| x.0 == t).map(|x| x.1);
     Some((chan(g32(g(1)?, 0))?, g64(g(4)?, 0), g64(g(5)?, 0)))
 }
+/// Parsed scan result returned to the LuCI-style Wi-Fi scan UI.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScannedAp {
+    pub ssid: String,
+    pub bssid: String,
+    pub band: &'static str,
+    pub chan: u32,
+    pub freq: u32,
+    pub signal: i32,
+    pub sec: String,
+    pub enc: bool,
+}
+
+/// Trigger a non-blocking nl80211 scan on an existing interface without taking it down.
+pub fn trigger_scan(dev: &str) -> Result<()> {
+    let mut net = crate::net::Net::new()?;
+    let idx = net.link(dev).ok_or(ErrorKind::NotFound)?.idx;
+    let mut n = Nl::new()?;
+    let mut m = n.msg(33, ACK); // NL80211_CMD_TRIGGER_SCAN
+    m.u32(3, idx);
+    n.s.one(m).map(|_| ())
+}
+
+fn parse_scan_ies(ies: &[u8], cap: u16) -> (String, String, bool) {
+    let mut ssid = String::new();
+    let mut wpa1 = false;
+    let mut wpa2 = false;
+    let mut wpa3 = false;
+    let mut i = 0usize;
+    while i + 2 <= ies.len() {
+        let id = ies[i];
+        let len = ies[i + 1] as usize;
+        if i + 2 + len > ies.len() {
+            break;
+        }
+        let body = &ies[i + 2..i + 2 + len];
+        match id {
+            0 if ssid.is_empty() && !body.is_empty() => {
+                // Skip all-zero hidden SSID payloads
+                if body.iter().any(|&b| b != 0) {
+                    ssid = String::from_utf8_lossy(body).into_owned();
+                }
+            }
+            48 if body.len() >= 2 => {
+                // RSN IE: check AKM suites for SAE (00:0f:ac:08 or :09) vs PSK (:02 / :06)
+                wpa2 = true;
+                if let Some(pos) = body.windows(4).position(|w| w == [0x00, 0x0f, 0xac, 0x08] || w == [0x00, 0x0f, 0xac, 0x09]) {
+                    let _ = pos;
+                    wpa3 = true;
+                }
+            }
+            221 if body.len() >= 4 && &body[..4] == [0x00, 0x50, 0xf2, 0x01] => {
+                wpa1 = true;
+            }
+            _ => {}
+        }
+        i += 2 + len;
+    }
+    let privacy = (cap & 0x0010) != 0;
+    let (sec, enc) = if wpa3 && wpa2 && ies.windows(4).any(|w| w == [0x00, 0x0f, 0xac, 0x02] || w == [0x00, 0x0f, 0xac, 0x06]) {
+        ("WPA2/WPA3", true)
+    } else if wpa3 {
+        ("WPA3", true)
+    } else if wpa2 {
+        ("WPA2", true)
+    } else if wpa1 {
+        ("WPA", true)
+    } else if privacy {
+        ("WEP/Secured", true)
+    } else {
+        ("Open", false)
+    };
+    (ssid, sec.into(), enc)
+}
+
+fn scan_entry(b: &[u8]) -> Option<ScannedAp> {
+    let s = Attrs(b).find(|x| x.0 == 47)?.1;
+    let g = |t: u16| Attrs(s).find(|x| x.0 == t).map(|x| x.1);
+    let freq = g32(g(2)?, 0);
+    let ch = chan(freq)?;
+    let sig_mbm = g32(g(7)?, 0) as i32;
+    let signal = sig_mbm / 100;
+    let bm = g(1)?;
+    if bm.len() < 6 {
+        return None;
+    }
+    let bssid = format!(
+        "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        bm[0], bm[1], bm[2], bm[3], bm[4], bm[5]
+    );
+    let cap = g(5).map_or(0, |v| g16(v, 0));
+    let ies = g(6).or_else(|| g(11)).unwrap_or(&[]);
+    let (ssid, sec, enc) = parse_scan_ies(ies, cap);
+    if ssid.is_empty() {
+        return None;
+    }
+    Some(ScannedAp {
+        ssid,
+        bssid,
+        band: if ch > 14 { "5" } else { "2" },
+        chan: ch,
+        freq,
+        signal,
+        sec,
+        enc,
+    })
+}
+
+/// Read cached nl80211 scan results across `devs`, deduplicated by (ssid, band) keeping strongest signal.
+pub fn scan_results(devs: &[&str]) -> Vec<ScannedAp> {
+    let (Ok(mut net), Ok(mut n)) = (crate::net::Net::new(), Nl::new()) else {
+        return vec![];
+    };
+    let mut out: Vec<ScannedAp> = Vec::new();
+    for dev in devs {
+        let Some(l) = net.link(dev) else { continue };
+        let mut m = n.msg(32, DUMP); // NL80211_CMD_GET_SCAN
+        m.u32(3, l.idx);
+        let Ok(rows) = n.s.one(m) else { continue };
+        for (_, b) in rows {
+            let Some(ap) = b.get(4..).and_then(scan_entry) else {
+                continue;
+            };
+            if let Some(ex) = out
+                .iter_mut()
+                .find(|x| x.ssid == ap.ssid && x.band == ap.band)
+            {
+                if ap.signal > ex.signal {
+                    *ex = ap;
+                }
+            } else {
+                out.push(ap);
+            }
+        }
+    }
+    out.sort_by(|a, b| b.signal.cmp(&a.signal));
+    out
+}
+
 fn network(b: &[u8]) -> Option<(u32, i32)> {
     let s = Attrs(b).find(|x| x.0 == 47)?.1;
     let g = |t: u16| Attrs(s).find(|x| x.0 == t).map(|x| g32(x.1, 0));
@@ -751,5 +890,23 @@ mod tests {
         });
         assert_eq!(usable(&m.0), [(7, 36), (7, 52), (7, 149)]);
         assert!(usable(&m.0[..9]).is_empty());
+    }
+    #[test]
+    fn scan_ies() {
+        // SSID "HomeNet" + RSN IE with PSK + SAE (WPA2/WPA3)
+        let mut ies = vec![0, 7];
+        ies.extend_from_slice(b"HomeNet");
+        let rsn = [1, 0, 0x00, 0x0f, 0xac, 0x04, 1, 0, 0x00, 0x0f, 0xac, 0x04, 2, 0, 0x00, 0x0f, 0xac, 0x02, 0x00, 0x0f, 0xac, 0x08];
+        ies.push(48);
+        ies.push(rsn.len() as u8);
+        ies.extend_from_slice(&rsn);
+        assert_eq!(parse_scan_ies(&ies, 0x0011), ("HomeNet".into(), "WPA2/WPA3".into(), true));
+        // Open network
+        let mut open = vec![0, 4];
+        open.extend_from_slice(b"Cafe");
+        assert_eq!(parse_scan_ies(&open, 0x0001), ("Cafe".into(), "Open".into(), false));
+        // Hidden network
+        let hidden = vec![0, 4, 0, 0, 0, 0];
+        assert_eq!(parse_scan_ies(&hidden, 0x0011).0, "");
     }
 }

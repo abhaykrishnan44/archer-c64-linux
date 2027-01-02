@@ -104,6 +104,7 @@ pub static DEFS: &[Def] = &[
     d("zram.size", Int(0, 24), "12"),
     d("zram.algo", One(&["lzo-rle", "lzo"]), "lzo-rle"),
     d("led.on", Bool, "1"),
+    d("led.act_inv", Bool, "0"),
     d("led.power", One(&["auto", "on", "off"]), "auto"),
     d("led.wlan2g", One(&["auto", "on", "off", "activity"]), "auto"),
     d("led.wlan5g", One(&["auto", "on", "off", "activity"]), "auto"),

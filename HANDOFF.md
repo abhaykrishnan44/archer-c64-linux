@@ -8,13 +8,13 @@ Last updated: **2027-01-02** (branch **`c64`**, target hardware: **TP-Link Arche
 - **RAM:** 32 MiB (~25.8 MiB usable, ~13.5 MiB free at idle in Dumb AP mode, 12 MiB ZRam `lzo-rle`)
 - **Flash:** 4 MiB EON `en25qh32` SPI-NOR (requires patch `0063` `SECT_4K` so `firmware` + `config` are writable)
 - **Switch:** Realtek RTL8367S (`wan`, `lan1`–`lan4`)
-- **Firmware size budget:** `3,944,448` B limit (`208,896` B free on `0.37-c64-dfs-full`)
+- **Firmware size budget:** `3,944,448` B limit (`208,896` B free on `0.39-c64-dfs-full`)
 - **Kernel:** Linux `6.12.113` with 65 patches (`0001`–`0062` upstream base, `0063` EON `SECT_4K`, `0064`–`0065` upstream MT7626 sleeping-station fixes)
 
 ## What Is Implemented & Verified
 
 - **Shared OpenWrt LuCI-style Web UI (`src/userspace/www` → `archer-router-ui` submodule):**
-  - Pinned at `c880c81` (device-aware LEDs, ZRam config, firmware limit; C64 defaults to 3 profile slots and hides extender mode).
+  - Updated past `c880c81`/`b1dbf4c`/`2225b37` with CSP-safe `.muted` toggle for `led.act_inv` and LuCI-style **Scan Nearby Wi-Fi → Join Network** picker on **Interfaces → WAN Uplink** and **Profiles → Extender**.
   - `src/userspace/a8/build.rs` watches `index.html`, `icon.svg`, `app.js`, and `app.css` explicitly.
   - HTTP-only `a8 web` (no `:443` listener — avoids single-core TLS stalls), `Keep-Alive: timeout=60`, hardened `AbortController` polling.
 - **Operating Modes & Profiles:**
@@ -35,7 +35,7 @@ Last updated: **2027-01-02** (branch **`c64`**, target hardware: **TP-Link Arche
   - Daily blocklist updater (`ADBLOCK_PRESETS` uses verified `cdn.jsdelivr.net` wildcard URLs for HaGeZi Light & Multi Normal; `raw.githubusercontent.com` returned `404`).
   - Non-blocking cached 300 ms UDP `resolve_a()` for SNTP (fixed ~78 s periodic UI stalls).
   - Two-server SNTP vote + daily and pre-reboot `time.last` persistence even without NTP sync.
-- **System Features:** LED control (verified C64 mapping, plus kernel `netdev` `activity` blink-on-traffic mode for Wi-Fi/LAN/WAN), ZRam status/config, mini-cron, Wake on LAN, DDNS (URL passed via unlinked `0600` stdin file), process list, service toggles, static DHCP leases, per-port link speed/duplex, CPU/RX-TX 10-minute sparklines.
+- **System Features:** LED control (normal `link=1` and inverted `led.act_inv` `link=0` kernel `netdev` `activity` blink-on-traffic mode for Wi-Fi/LAN/WAN), non-blocking `nl80211` `wifiscan` API (`POST /api/wifiscan`, supports `wpa_supplicant` `SCAN` in repeater mode), ZRam status/config, mini-cron, Wake on LAN, DDNS (URL passed via unlinked `0600` stdin file), process list, service toggles, static DHCP leases, per-port link speed/duplex, CPU/RX-TX 10-minute sparklines.
 - **Tests & Upstream Tracking:**
   - Rust unit tests run via `src/userspace/rk ./test-host.sh` (all passing).
   - `src/userspace/test/hub.sh` + `docker/Dockerfile.hub` added for management tunnel hub firewall testing.
