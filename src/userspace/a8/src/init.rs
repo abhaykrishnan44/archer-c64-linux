@@ -49,6 +49,9 @@ pub fn main() -> ! {
     const NOEXEC: u32 = 8;
     let _ = sys::mnt("proc", "/proc", "proc", NOSUID | NODEV | NOEXEC, "");
     let _ = sys::mnt("sysfs", "/sys", "sysfs", NOSUID | NODEV | NOEXEC, "");
+    // Light power LED immediately during early boot (core::lights() takes over once config loads).
+    let _ = fs::write("/sys/class/leds/green:power/trigger", "none");
+    let _ = fs::write("/sys/class/leds/green:power/brightness", "1");
     let on = |p: &str| fs::metadata(p).map(|m| m.dev()).unwrap_or(0);
     if on("/dev") == on("/") {
         let _ = sys::mnt("dev", "/dev", "devtmpfs", NOSUID, "mode=755");

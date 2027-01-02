@@ -3387,6 +3387,7 @@ impl Core {
             ip: String,
             ip6: String,
             name: String,
+            iface: String,
             guest: bool,
             on: bool,
             signal: String,
@@ -3407,6 +3408,7 @@ impl Core {
                     } else {
                         p[3].into()
                     },
+                    iface: "LAN".into(),
                     guest: false,
                     on: false,
                     signal: String::new(),
@@ -3427,6 +3429,7 @@ impl Core {
                     ip: String::new(),
                     ip6: String::new(),
                     name: String::new(),
+                    iface: if n.idx == guest { "guest" } else { "LAN" }.into(),
                     guest: false,
                     on: false,
                     signal: String::new(),
@@ -3435,6 +3438,9 @@ impl Core {
             });
             let d = &mut v[i];
             d.guest = n.idx == guest;
+            if d.guest {
+                d.iface = "guest".into();
+            }
             d.on |= n.state & 0x1a != 0;
             match n.ip {
                 IpAddr::V4(a) => d.ip = a.to_string(),
@@ -3446,11 +3452,29 @@ impl Core {
             }
         }
         for r in &self.radios {
-            for b in [r.dev.clone(), format!("{}-guest", r.dev)] {
+            for b in [
+                r.dev.clone(),
+                format!("{}-iot", r.dev),
+                format!("{}-guest", r.dev),
+            ] {
+                let is_guest = b.ends_with("-guest");
                 for (m, s) in stations(&b) {
                     if let Some(d) = v.iter_mut().find(|d| d.mac == m) {
                         d.on = true;
-                        d.signal = s
+                        d.signal = s;
+                        d.iface = b.clone();
+                        d.guest |= is_guest;
+                    } else {
+                        v.push(D {
+                            mac: m,
+                            ip: String::new(),
+                            ip6: String::new(),
+                            name: String::new(),
+                            iface: b.clone(),
+                            guest: is_guest,
+                            on: true,
+                            signal: s,
+                        });
                     }
                 }
             }
@@ -3462,6 +3486,7 @@ impl Core {
                 .s("ip", &d.ip)
                 .s("ip6", &d.ip6)
                 .s("name", &d.name)
+                .s("iface", &d.iface)
                 .b("guest", d.guest)
                 .b("on", d.on)
                 .s("signal", &d.signal);
