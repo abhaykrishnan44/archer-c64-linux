@@ -712,7 +712,7 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
 }
 /// Client for the network that brings the internet. The key goes in quotes; it cannot contain a line break, and the
 /// program looks for the last quote on the line, so nothing in it can end the value early.
-pub fn uplink(c: &Conf, chans: &[u32], mac: &str) -> Spec {
+pub fn uplink(c: &Conf, chans: &[u32], mac: &str, wds: bool) -> Spec {
     let mhz = chans
         .iter()
         .map(|n| (if *n > 14 { 5000 } else { 2407 } + n * 5).to_string())
@@ -724,20 +724,20 @@ pub fn uplink(c: &Conf, chans: &[u32], mac: &str) -> Spec {
         hexs(c.get("uplink.ssid")),
         c.get("uplink.key")
     );
-    spec(
+    let mut args = vec![
+        "/sbin/wpa_supplicant",
+        "-D",
+        "nl80211",
+        "-i",
         "uplink",
-        -100,
-        &[
-            "/sbin/wpa_supplicant",
-            "-D",
-            "nl80211",
-            "-i",
-            "uplink",
-            "-c",
-            "/run/a8/uplink.conf",
-        ],
-        vec![f("/run/a8/uplink.conf", t)],
-    )
+        "-c",
+        "/run/a8/uplink.conf",
+    ];
+    if wds {
+        args.push("-b");
+        args.push("br-lan");
+    }
+    spec("uplink", -100, &args, vec![f("/run/a8/uplink.conf", t)])
 }
 /// `tunnel`: our address in the management tunnel. Not before it exists: dropbear does not listen on an address that comes later.
 pub fn dropbear(c: &Conf, tunnel: Option<Ipv4Addr>) -> Option<Spec> {

@@ -148,11 +148,15 @@ pub fn list() -> Vec<Phy> {
         })
         .collect()
 }
-/// Add the client interface that brings the internet, without power saving.
-pub fn station(phy: u32, name: &str, mac: &[u8; 6]) -> Result<()> {
+/// Create a managed STA virtual interface; when `wds` is true, enables 4-address mode
+/// (`NL80211_ATTR_4ADDR = 83`) so it can be bridged directly into `br-lan` for L2 extension.
+pub fn station_wds(phy: u32, name: &str, mac: &[u8; 6], wds: bool) -> Result<()> {
     let mut n = Nl::new()?;
     let mut m = n.msg(7, ACK);
     m.u32(1, phy).str(4, name).u32(5, 2).attr(6, mac);
+    if wds {
+        m.attr(83, &[1]); // NL80211_ATTR_4ADDR
+    }
     n.s.one(m)?;
     let i = crate::net::Net::new()?
         .link(name)

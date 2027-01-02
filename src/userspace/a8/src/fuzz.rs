@@ -262,7 +262,7 @@ fn settings() {
             ))
         }
         if c.on("uplink.on") {
-            let u = svc::uplink(&c, &[36, 157], "02:00:00:00:00:01");
+            let u = svc::uplink(&c, &[36, 157], "02:00:00:00:00:01", false);
             let t = String::from_utf8(u.files[0].text.clone()).unwrap();
             let t = t.split_once('\n').unwrap().1; // the first line is a comment
             assert!(

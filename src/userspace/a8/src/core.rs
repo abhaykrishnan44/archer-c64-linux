@@ -172,6 +172,7 @@ struct Join {
     state: String,
     why: &'static str,
     phy: Option<u32>,
+    wds: bool,
 }
 /// Joined to the Wi-Fi that brings the internet, but nothing answers there: since when, and what was tried.
 #[derive(Default)]
@@ -706,9 +707,13 @@ impl Core {
     fn ap_mode(&self) -> bool {
         self.c.get("sys.mode") == "ap" && self.ready()
     }
-    /// Does the internet come in over Wi-Fi?
+    /// True L2 WDS / 4addr wireless extender (bridged into br-lan, no NAT or double DHCP).
+    fn wds_mode(&self) -> bool {
+        self.ap_mode() && self.c.on("uplink.on") && self.c.on("uplink.wds")
+    }
+    /// Does the internet come in over Wi-Fi (either routed repeater or L2 WDS extender)?
     fn up(&self) -> bool {
-        !self.ap_mode() && self.c.on("uplink.on") && self.ready()
+        (!self.ap_mode() && self.c.on("uplink.on") || self.wds_mode()) && self.ready()
     }
     /// What stands in for the internet port.
     fn port(&self) -> &str {
@@ -717,6 +722,7 @@ impl Core {
     /// The client's interface: there while it is wanted and its radio runs, on the radio of the chosen band.
     fn uplink(&mut self) {
         let five = self.c.get("uplink.band") == "5";
+        let wds = self.wds_mode();
         let r = self
             .radios
             .iter()
@@ -726,22 +732,34 @@ impl Core {
         let link = self.net.link("uplink");
         let mac = self.up_mac();
         if let Some(l) = &link
-            && (r != self.join.phy || r.is_none() || l.mac != mac)
+            && (r != self.join.phy || r.is_none() || l.mac != mac || self.join.wds != wds)
         {
+            let _ = self.net.master(l.idx, 0);
             crate::radio::remove(l.idx);
             self.join = Join::default()
-        } else if link.is_some() {
+        } else if let Some(l) = &link {
+            if wds
+                && let Some(br) = self.net.link("br-lan").map(|x| x.idx)
+            {
+                let _ = self.net.master(l.idx, br);
+            }
             return;
         }
         let Some(p) = r else { return };
         sysctl("net/ipv4/conf/default/arp_ignore", "1");
-        match crate::radio::station(p, "uplink", &mac) {
+        match crate::radio::station_wds(p, "uplink", &mac, wds) {
             Ok(()) => {
                 self.join = Join {
                     phy: r,
+                    wds,
                     ..Default::default()
                 };
                 if let Some(l) = self.net.link("uplink") {
+                    if wds
+                        && let Some(br) = self.net.link("br-lan").map(|x| x.idx)
+                    {
+                        let _ = self.net.master(l.idx, br);
+                    }
                     let _ = self.net.up(l.idx, true);
                 }
             }
@@ -1063,7 +1081,7 @@ impl Core {
     /// Joined, but the next router no longer answers, not even with its hardware address: then the radio is stuck, here or
     /// there. A dead internet behind a router that answers is not a reason. Nobody may be near to switch it off and on.
     fn listen(&mut self) {
-        if !self.up() || self.v4.clash || self.later.is_some() {
+        if !self.up() || self.wds_mode() || self.v4.clash || self.later.is_some() {
             self.deaf = Deaf::default();
             return;
         }
@@ -1315,6 +1333,7 @@ impl Core {
                 let _ = self.net.master(p.idx, br);
                 let _ = self.net.up(p.idx, true);
             }
+            self.uplink();
             let aux_on = self.apply_aux(br);
             let aux_idx = aux_on
                 .then(|| self.net.link(c.get("aux.port")).map(|l| l.idx))
@@ -1650,6 +1669,15 @@ impl Core {
                     want.push(svc::dns(c, &w));
                 }
             }
+            if self.wds_mode()
+                && self.join.phy.is_some()
+                && let Some(r) = self
+                    .radios
+                    .iter()
+                    .find(|r| r.five == (c.get("uplink.band") == "5"))
+            {
+                want.push(svc::uplink(c, &r.sta_chans, &mac_s(&self.up_mac()), true))
+            }
             for r in &self.radios {
                 want.extend(svc::hostapd(
                     c,
@@ -1692,7 +1720,7 @@ impl Core {
                 .iter()
                 .find(|r| r.five == (c.get("uplink.band") == "5"))
         {
-            want.push(svc::uplink(c, &r.sta_chans, &mac_s(&self.up_mac())))
+            want.push(svc::uplink(c, &r.sta_chans, &mac_s(&self.up_mac()), false))
         }
         for r in &self.radios {
             want.extend(svc::hostapd(
@@ -3106,6 +3134,7 @@ impl Core {
                     x.name == self.phys
                         || self.ports.iter().any(|p| p == &x.name)
                         || x.name.starts_with("wlan")
+                        || x.name == "uplink"
                 })
                 .fold((0u64, 0u64), |(r, t), x| (r + x.rx, t + x.tx))
         } else {
@@ -3230,6 +3259,7 @@ impl Core {
             u.s("ssid", self.c.get("uplink.ssid"))
                 .s("band", self.c.get("uplink.band"))
                 .b("on", self.join.on)
+                .b("wds", self.wds_mode())
                 .s("why", self.up_why())
                 .n(
                     "chan",

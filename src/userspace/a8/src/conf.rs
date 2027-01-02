@@ -141,6 +141,7 @@ pub static DEFS: &[Def] = &[
     d("wan.ip6", Bool, "1"),
     // the internet over somebody else's Wi-Fi, in place of the internet port; the radio of that band does nothing else then
     d("uplink.on", Bool, "0"),
+    d("uplink.wds", Bool, "0"),
     d("uplink.band", One(&["5", "2"]), "5"),
     d("uplink.ssid", Name, ""),
     s("uplink.key", Str(8, 63)),
@@ -637,7 +638,9 @@ impl Conf {
                     "internet over Wi-Fi needs the name and the password of that network".into(),
                 );
             }
-            if self.get("wan.proto") == "pppoe" || self.num("wan.vlan") > 0 {
+            if self.get("sys.mode") != "ap"
+                && (self.get("wan.proto") == "pppoe" || self.num("wan.vlan") > 0)
+            {
                 return Err(
                     "PPPoE and VLAN numbers only work on the internet port, not over Wi-Fi".into(),
                 );

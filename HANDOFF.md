@@ -8,16 +8,21 @@ Last updated: **2027-01-02** (branch **`c64`**, target hardware: **TP-Link Arche
 - **RAM:** 32 MiB (~25.8 MiB usable, ~13.5 MiB free at idle in Dumb AP mode, 12 MiB ZRam `lzo-rle`)
 - **Flash:** 4 MiB EON `en25qh32` SPI-NOR (requires patch `0063` `SECT_4K` so `firmware` + `config` are writable)
 - **Switch:** Realtek RTL8367S (`wan`, `lan1`–`lan4`)
-- **Firmware size budget:** `3,944,448` B limit (`200,704` B free on `0.42-c64-dfs-full`)
+- **Firmware size budget:** `3,944,448` B limit (`200,704` B free on `0.45-c64-dfs-full`)
 - **Kernel:** Linux `6.12.113` with 65 patches (`0001`–`0062` upstream base, `0063` EON `SECT_4K`, `0064`–`0065` upstream MT7626 sleeping-station fixes)
 
 ## What Is Implemented & Verified
 
+- **WDS / `4addr` Extender & UI polish (`0.43`–`0.45`):**
+  - Fixed overlapping nav dropdown bug (`onmouseenter` closes other `.open` menus, `closeMenus()` resets `aria-expanded`).
+  - Split standalone `Wireless Repeater` (routed NAT) and **`WDS / 4addr Extender`** (true L2 wireless bridge) modes in Change Mode Wizard with upgraded SVG line diagrams (arrowheads, solid Ethernet vs animated dashed Wi-Fi, port/Wi-Fi icons).
+  - True L2 WDS uses `uplink.wds` + `NL80211_ATTR_4ADDR = 83` (`radio::station_wds`) to bridge `uplink` directly into `br-lan` with `wpa_supplicant -b br-lan` (same LAN, no NAT, no double DHCP; skips `listen()` ARP check on `uplink` in WDS mode and sums `uplink` in AP `traffic_totals()`). Upstream OpenWrt AP must have `option wds '1'` on the target radio.
+  - `uplink.wds` is intentionally omitted from `PROF_KEYS` so existing saved slots remain compatible (`profapply` checks key count).
 - **Batch 1–3 UI / Boot polish (`0.40`–`0.42`):** `core.rs::devices()` checks `wlan0-iot` + inserts Wi-Fi-only stations without ARP + emits `iface`; 5-LED progressive boot loading bar (`init.rs` + `core.rs`: `power` → `wlan2g` → `wlan5g` → `lan` → `wan`, holds 2 s then hands off to normal/stealth LED mode); shared UI (`archer-router-ui`) adds **Advanced / Simple** toggle (defaults to Advanced, `localStorage`), static read-only OUI vendor hints, MAC + interface badges, animated inline SVG mode diagrams, **Change Mode Wizard** with templates & optional slot save, 1-click **OpenWrt uSteer Easy Setup** preset, tabbed **Interfaces** (`Bridge`/`WAN`/`LAN`/`Aux`/`SQM`), **Aux Port** visual strip + summary + NAS preset, **Docs** link, and sanitized **Copy setup prompt** button.
   - `src/userspace/a8/build.rs` watches `index.html`, `icon.svg`, `app.js`, and `app.css` explicitly.
   - HTTP-only `a8 web` (no `:443` listener — avoids single-core TLS stalls), `Keep-Alive: timeout=60`, hardened `AbortController` polling.
 - **Operating Modes & Profiles:**
-  - Dumb AP (bridges WAN+LAN into `br-lan`, optional `dns.ap` toggle for DNS-only + Adblock) and Router / Wi-Fi Repeater.
+  - Dumb AP (bridges WAN+LAN into `br-lan`, optional `dns.ap` toggle for DNS-only + Adblock), WDS / `4addr` L2 Wireless Extender (`uplink.on=1`, `uplink.wds=1`), and Router / Wi-Fi Repeater.
   - 3 saved profile slots (`prof.0`–`prof.2`).
   - Optional detached routed aux port (`aux.*`, e.g. `lan2` with masquerade) and optional `br-lan` DNAT alias + hairpin.
   - Optional same-LAN 2.4 GHz IoT SSID (`iot.*`, plain WPA2-PSK CCMP, no 802.11r/k/v or PMF).
@@ -61,6 +66,8 @@ Last updated: **2027-01-02** (branch **`c64`**, target hardware: **TP-Link Arche
 3. **Linux `6.12.123` upstream bump (`001d9f3`):** intentionally skipped for now; C64 runs stably on `6.12.113`.
 4. **ZRam save toast wording in `archer-router-ui` (`c880c81`):** says `"ZRam settings saved and applied."` even though C64 saves ZRam prefs for reference / future boot scripts (keep coordinated with `archer-ax10-linux` before changing).
 5. **Fresh-clone `git am` header on patch `0063`:** `0063-mtd-spi-nor-eon-add-SECT_4K-for-en25qh32.patch` is a plain diff without `From:`/`Subject:` headers; `git apply` works, while `setup.sh`'s `git am` prefers mbox headers.
+6. **Saving `uplink.wds` in profile slots:** `uplink.wds` is omitted from `PROF_KEYS` to preserve compatibility with existing saved slots; saving a WDS mode to a slot sets `sys.mode=ap` and `uplink.on=1` without changing `uplink.wds`.
+7. **Live WDS field test pending:** `0.45-c64-dfs-full` was verified in Dumb AP mode; switching to WDS requires enabling `option wds '1'` on the matching radio of the upstream OpenWrt AP first.
 *(Note: earlier `lan1` `Link is Down` events in `dmesg` were from a Mac sleeping/unplugging via a Thunderbolt 4 dock during testing — further testing without the TB4 dock is needed to completely rule out any link/hardware issue.)*
 
 ## Recommended Next Steps
