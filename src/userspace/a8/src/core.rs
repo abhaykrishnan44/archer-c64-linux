@@ -1328,45 +1328,91 @@ impl Core {
         self.services();
         self.extras()
     }
-    /// Configure or remove the optional routed aux port (e.g. lan2 -> 192.168.50.1/24).
-    /// Returns true if the aux port is active with a valid IPv4 CIDR.
-    fn apply_aux(&mut self, br: u32) -> bool {
-        let on = self.c.on("aux.on") && self.ready();
-        let port = self.c.get("aux.port").to_string();
-        for p in self.ports.clone() {
+    /// Collect all active routed aux ports (primary `aux.*` plus extra `auxp.*` rows).
+    /// Skips `wan` outside Dumb AP mode so router mode never detaches its own uplink.
+    fn active_aux(&self) -> Vec<(String, (Ipv4Addr, u8), bool, Option<(Ipv4Addr, Ipv4Addr)>)> {
+        if !self.ready() {
+            return Vec::new();
+        }
+        let ap = self.ap_mode();
+        let mut out = Vec::new();
+        let mut seen = Vec::new();
+        let mut push = |port: &str, ip: &str, masq: bool, alias: &str, target: &str| {
+            if !ap && port == self.phys {
+                return;
+            }
+            if seen.iter().any(|x: &String| x == port) {
+                return;
+            }
+            let Some(cidr) = conf::cidr4(ip) else {
+                return;
+            };
+            let dnat = match (alias.parse::<Ipv4Addr>(), target.parse::<Ipv4Addr>()) {
+                (Ok(a), Ok(t)) => Some((a, t)),
+                _ => None,
+            };
+            seen.push(port.to_string());
+            out.push((port.to_string(), cidr, masq, dnat));
+        };
+        if self.c.on("aux.on") {
+            push(
+                self.c.get("aux.port"),
+                self.c.get("aux.ip"),
+                self.c.on("aux.masq"),
+                self.c.get("aux.alias"),
+                self.c.get("aux.target"),
+            );
+        }
+        for (_, r) in self.c.recs("auxp") {
+            if r.first() == Some(&"1") && r.len() >= 6 {
+                push(r[1], r[2], r[3] == "1", r[4], r[5]);
+            }
+        }
+        out
+    }
+    /// Configure or remove all optional routed aux ports (primary + `auxp.*`).
+    /// Returns the list of detached interface indices.
+    fn apply_aux(&mut self, br: u32) -> Vec<u32> {
+        let active = self.active_aux();
+        let mut names = self.ports.clone();
+        if self.ap_mode() && !names.iter().any(|p| p == &self.phys) {
+            names.push(self.phys.clone());
+        }
+        let mut idxs = Vec::new();
+        for p in names {
             let Some(l) = self.net.link(&p) else {
                 continue;
             };
-            if on && p == port {
+            if let Some((_, (a, len), _, _)) = active.iter().find(|x| x.0 == p) {
                 let _ = self.net.master(l.idx, 0);
                 let _ = self.net.up(l.idx, true);
-                if let Some((a, len)) = conf::cidr4(self.c.get("aux.ip")) {
-                    let _ = self
-                        .net
-                        .set_addrs(l.idx, false, &[Addr::new(a.into(), len)]);
-                }
+                let _ = self
+                    .net
+                    .set_addrs(l.idx, false, &[Addr::new((*a).into(), *len)]);
+                idxs.push(l.idx);
             } else {
                 let _ = self.net.set_addrs(l.idx, false, &[]);
                 let _ = self.net.master(l.idx, br);
             }
         }
-        on && conf::cidr4(self.c.get("aux.ip")).is_some()
+        idxs
     }
     fn refresh_net(&mut self) -> Result<()> {
         let c = self.c.clone();
         let (ip, len) = svc::lan(&c);
         if self.ap_mode() {
-            // Dumb AP / L2 bridge: WAN port is bridged into br-lan, no NAT/DHCP server (except optional routed aux port).
+            // Dumb AP / L2 bridge: WAN port is bridged into br-lan unless detached as a routed aux port.
             let br = self.net.create("br-lan", "bridge", 0, |_| {})?;
-            if let Some(p) = self.net.link(&self.phys.clone()) {
+            let aux_idxs = self.apply_aux(br);
+            let aux_list = self.active_aux();
+            let aux_on = !aux_list.is_empty();
+            if let Some(p) = self.net.link(&self.phys.clone())
+                && !aux_idxs.contains(&p.idx)
+            {
                 let _ = self.net.master(p.idx, br);
                 let _ = self.net.up(p.idx, true);
             }
             self.uplink();
-            let aux_on = self.apply_aux(br);
-            let aux_idx = aux_on
-                .then(|| self.net.link(c.get("aux.port")).map(|l| l.idx))
-                .flatten();
             self.net.delete("br-guest");
             self.net.delete("wanvlan");
             if c.get("ap.proto") == "static" {
@@ -1385,15 +1431,17 @@ impl Core {
                 .iter()
                 .map(|(a, l)| Addr::new((*a).into(), *l))
                 .collect();
-            if aux_on
-                && let Ok(alias) = c.get("aux.alias").parse::<Ipv4Addr>()
-                && !self.v4.ip.is_some_and(|(a, _)| a == alias)
-            {
-                addrs.push(Addr::new(alias.into(), len));
+            for (_, _, _, dnat) in &aux_list {
+                if let Some((alias, _)) = dnat
+                    && !self.v4.ip.is_some_and(|(a, _)| a == *alias)
+                    && !addrs.iter().any(|x| x.ip == std::net::IpAddr::V4(*alias))
+                {
+                    addrs.push(Addr::new((*alias).into(), len));
+                }
             }
             self.net.set_addrs(br, false, &addrs)?;
             self.net
-                .flush_routes(false, |t, o| t != 254 || (o != br && Some(o) != aux_idx));
+                .flush_routes(false, |t, o| t != 254 || (o != br && !aux_idxs.contains(&o)));
             if let Some(g) = self.v4.gw {
                 self.net.route(None, false, Some(g.into()), br, 10, 254)?;
             }
@@ -1414,12 +1462,13 @@ impl Core {
         // home network
         let br = self.net.create("br-lan", "bridge", 0, |_| {})?;
         let mut lan_addrs = vec![Addr::new(ip.into(), len)];
-        if c.on("aux.on")
-            && self.ready()
-            && let Ok(alias) = c.get("aux.alias").parse::<Ipv4Addr>()
-            && alias != ip
-        {
-            lan_addrs.push(Addr::new(alias.into(), len));
+        for (_, _, _, dnat) in self.active_aux() {
+            if let Some((alias, _)) = dnat
+                && alias != ip
+                && !lan_addrs.iter().any(|x| x.ip == std::net::IpAddr::V4(alias))
+            {
+                lan_addrs.push(Addr::new(alias.into(), len));
+            }
         }
         self.net.set_addrs(br, false, &lan_addrs)?;
         let _ = self.apply_aux(br);
@@ -1603,11 +1652,11 @@ impl Core {
         };
         let wan = self.wan().to_string();
         let vpn = c.on("vpn.on").then(|| ("wgvpn", c.on("vpn.all")));
-        let aux_port = (c.on("aux.on") && self.ready()).then(|| c.get("aux.port").to_string());
+        let aux_list = self.active_aux();
         let mut offload: Vec<String> = self
             .ports
             .iter()
-            .filter(|p| aux_port.as_deref() != Some(p.as_str()))
+            .filter(|p| !aux_list.iter().any(|x| x.0 == **p))
             .cloned()
             .collect();
         offload.push(self.port().to_string());
@@ -1615,6 +1664,8 @@ impl Core {
         if self.ap_mode() || c.on("sqm.on") || wan == "ppp0" {
             offload.clear()
         }
+        let aux = aux_list.iter().map(|x| (x.0.clone(), x.2)).collect();
+        let aux_dnat = aux_list.iter().filter_map(|x| x.3).collect();
         let f = nft::Fw {
             lan: "br-lan",
             guest: (c.on("guest.on") && self.ready()).then_some("br-guest"),
@@ -1622,15 +1673,8 @@ impl Core {
             wan_ip: self.v4.ip.map(|a| a.0),
             open: self.ready() && !self.ap_mode(),
             ap: self.ap_mode(),
-            aux: aux_port.map(|p| (p, c.on("aux.masq"))),
-            aux_dnat: (c.on("aux.on") && self.ready())
-                .then(|| {
-                    Some((
-                        c.get("aux.alias").parse().ok()?,
-                        c.get("aux.target").parse().ok()?,
-                    ))
-                })
-                .flatten(),
+            aux,
+            aux_dnat,
             ssh: c.on("ssh.on"),
             usteer: WITH_ROAMING && c.on("wifi.usteer"),
             ping: c.on("fw.ping"),
@@ -2640,16 +2684,19 @@ impl Core {
                 }
                 let (ip, len) = self.v4.ip.unwrap_or_else(|| svc::lan(&self.c));
                 let bcast = Ipv4Addr::from(u32::from(ip) | !conf::mask(len));
-                let aux_bcast = (self.c.on("aux.on"))
-                    .then(|| conf::cidr4(self.c.get("aux.ip")))
-                    .flatten()
-                    .map(|(aip, alen)| Ipv4Addr::from(u32::from(aip) | !conf::mask(alen)));
+                let aux_bcasts: Vec<Ipv4Addr> = self
+                    .active_aux()
+                    .into_iter()
+                    .map(|(_, (aip, alen), _, _)| {
+                        Ipv4Addr::from(u32::from(aip) | !conf::mask(alen))
+                    })
+                    .collect();
                 let ok_send = UdpSocket::bind("0.0.0.0:0").and_then(|s| {
                     s.set_broadcast(true)?;
                     let r = s
                         .send_to(&pkt, (bcast, 9))
                         .or_else(|_| s.send_to(&pkt, (Ipv4Addr::BROADCAST, 9)));
-                    if let Some(ab) = aux_bcast {
+                    for ab in aux_bcasts {
                         let _ = s.send_to(&pkt, (ab, 9));
                     }
                     r
@@ -3618,15 +3665,19 @@ impl Core {
                     .n("uptime", self.boot.elapsed().as_secs());
                 ifa.item(&wi.end());
             }
-            if self.c.on("aux.on") {
-                let adev = self.c.get("aux.port");
-                let al = l(adev);
+            for (idx, (adev, (aip, alen), masq, _)) in self.active_aux().into_iter().enumerate() {
+                let al = l(&adev);
                 let mut ai = Obj::new();
-                ai.s("id", "aux")
-                    .s("dev", adev)
+                let id = if idx == 0 {
+                    "aux".to_string()
+                } else {
+                    format!("aux{}", idx + 1)
+                };
+                ai.s("id", &id)
+                    .s("dev", &adev)
                     .s(
                         "proto",
-                        if self.c.on("aux.masq") {
+                        if masq {
                             "Static (NAT)"
                         } else {
                             "Static (routed)"
@@ -3637,7 +3688,7 @@ impl Core {
                     .s("mac", &mac_s(&al.mac))
                     .n("rx", al.rx)
                     .n("tx", al.tx)
-                    .s("ip", self.c.get("aux.ip"))
+                    .s("ip", &format!("{aip}/{alen}"))
                     .n("uptime", self.boot.elapsed().as_secs());
                 ifa.item(&ai.end());
             }

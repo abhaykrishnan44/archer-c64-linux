@@ -31,8 +31,8 @@ pub struct Fw {
     pub wan_ip: Option<Ipv4Addr>,
     pub open: bool, // set-up finished: sharing allowed
     pub ap: bool,   // Dumb AP bridge mode (skip DNS redirect!)
-    pub aux: Option<(String, bool)>, // optional routed aux port (e.g. lan2 -> 192.168.50.1/24, masq)
-    pub aux_dnat: Option<(Ipv4Addr, Ipv4Addr)>, // optional (br-lan alias IP, aux target IP) DNAT
+    pub aux: Vec<(String, bool)>, // optional routed aux ports (e.g. lan2 -> 192.168.50.1/24, masq)
+    pub aux_dnat: Vec<(Ipv4Addr, Ipv4Addr)>, // optional (br-lan alias IP, aux target IP) DNATs
     pub ssh: bool,
     pub usteer: bool,
     pub ping: bool,
@@ -275,7 +275,7 @@ fn build(f: &Fw, offload: bool) -> Vec<Msg> {
     if let Some(g) = f.guest {
         b.rule("in", r().iif(g).go(V::Jump("in_guest")))
     }
-    if let Some((ap_dev, _)) = &f.aux {
+    for (ap_dev, _) in &f.aux {
         b.rule("in", r().iif(ap_dev).ok());
     }
     b.rule("in", r().iif(&f.wan).go(V::Jump("in_wan")));
@@ -332,13 +332,15 @@ fn build(f: &Fw, offload: bool) -> Vec<Msg> {
     }
     b.rule("in_wan", r().drop());
 
-    // --- aux routed port (e.g. NAS subnet on lan2) — works in both Router and Dumb AP modes ---
-    if let Some((ap_dev, masq)) = &f.aux {
+    // --- aux routed ports (e.g. NAS subnet on lan2) — works in both Router and Dumb AP modes ---
+    if !f.aux.is_empty() {
         b.rule("fwd", r().ct(6).ok());
-        b.rule("fwd", r().iif(f.lan).oif(ap_dev).ok());
-        b.rule("fwd", r().iif(ap_dev).oif(f.lan).ok());
-        if *masq {
-            b.rule("post", r().v4().oif(ap_dev).masq());
+        for (ap_dev, masq) in &f.aux {
+            b.rule("fwd", r().iif(f.lan).oif(ap_dev).ok());
+            b.rule("fwd", r().iif(ap_dev).oif(f.lan).ok());
+            if *masq {
+                b.rule("post", r().v4().oif(ap_dev).masq());
+            }
         }
     }
     // --- through the router ---
@@ -467,18 +469,20 @@ fn build(f: &Fw, offload: bool) -> Vec<Msg> {
             b.rule("post", r().oif(v).masq())
         }
     }
-    if let Some((alias, target)) = f.aux_dnat {
-        b.rule(
-            "pre",
-            r().v4()
-                .iif(f.lan)
-                .load(1, 16, 4)
-                .cmp(0, &alias.octets())
-                .imm(1, &target.octets())
-                .x("nat", |m| {
-                    m.be32(1, 1).be32(2, 2).be32(3, 1);
-                }),
-        );
+    if !f.aux_dnat.is_empty() {
+        for (alias, target) in &f.aux_dnat {
+            b.rule(
+                "pre",
+                r().v4()
+                    .iif(f.lan)
+                    .load(1, 16, 4)
+                    .cmp(0, &alias.octets())
+                    .imm(1, &target.octets())
+                    .x("nat", |m| {
+                        m.be32(1, 1).be32(2, 2).be32(3, 1);
+                    }),
+            );
+        }
         // Hairpin support when target is also on br-lan (e.g. same subnet alias)
         b.rule("fwd", r().iif(f.lan).oif(f.lan).dnatted().ok());
         b.rule("post", r().v4().iif(f.lan).oif(f.lan).dnatted().masq());
