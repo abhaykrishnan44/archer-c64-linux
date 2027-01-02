@@ -1083,6 +1083,29 @@ impl Core {
                 let _ = ctl("/run/hostapd", dev, &cmd);
             }
         }
+        // Conservative 802.11v BSS_TM_REQ steering (disabled when wifi.usteer_roam_trig >= 0)
+        let roam_trig: i32 = self.c.get("wifi.usteer_roam_trig").parse().unwrap_or(0);
+        if roam_trig < 0 {
+            let max_load = self.c.num("wifi.usteer_load") as i32;
+            let max_nr = self.c.num("wifi.usteer_max_nr").clamp(1, 8) as usize;
+            let now = Instant::now();
+            let mut logs = Vec::new();
+            for n in &nodes {
+                let Some(dev) = n.name.rsplit('.').next() else {
+                    continue;
+                };
+                for (cmd, msg) in self
+                    .usteer
+                    .btm_commands(n, &nodes, roam_trig, max_load, max_nr, now)
+                {
+                    let _ = ctl("/run/hostapd", dev, &cmd);
+                    logs.push(format!("{msg} on {dev}"));
+                }
+            }
+            for m in logs {
+                self.logs(&m);
+            }
+        }
     }
     /// Joined, but the next router no longer answers, not even with its hardware address: then the radio is stuck, here or
     /// there. A dead internet behind a router that answers is not a reason. Nobody may be near to switch it off and on.

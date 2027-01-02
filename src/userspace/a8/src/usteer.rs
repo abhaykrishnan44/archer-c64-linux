@@ -93,6 +93,7 @@ pub struct Usteer {
     tx_buf: Vec<u8>,
     tracked: HashMap<(String, [u8; 6]), StaTrack>,
     nr_synced: HashMap<(String, [u8; 6]), String>,
+    last_btm: HashMap<[u8; 6], Instant>,
     pub peers: Vec<PeerNode>,
 }
 
@@ -111,6 +112,7 @@ impl Usteer {
             tx_buf: Vec::with_capacity(512),
             tracked: HashMap::new(),
             nr_synced: HashMap::new(),
+            last_btm: HashMap::new(),
             peers: Vec::new(),
         }
     }
@@ -124,6 +126,80 @@ impl Usteer {
         self.peers.clear();
         self.tracked.clear();
         self.nr_synced.clear();
+        self.last_btm.clear();
+    }
+
+    /// Generate conservative 802.11v `BSS_TM_REQ` hostapd commands for connected clients whose
+    /// signal is at or below `roam_trig_dbm` (disabled when `roam_trig_dbm >= 0`).
+    /// Uses `disassoc_imminent=0` so clients roam smoothly with zero forced drops.
+    pub fn btm_commands(
+        &mut self,
+        node: &LocalNode,
+        all_local: &[LocalNode],
+        roam_trig_dbm: i32,
+        max_assoc: i32,
+        max_nr: usize,
+        now: Instant,
+    ) -> Vec<(String, String)> {
+        if roam_trig_dbm >= 0 || node.ssid.is_empty() {
+            return Vec::new();
+        }
+        const COOLDOWN: Duration = Duration::from_secs(30);
+        self.last_btm
+            .retain(|_, t| now.saturating_duration_since(*t) < Duration::from_secs(300));
+        // Collect same-SSID candidate neighbors (remote peers + other local band), ranked by load.
+        let mut cands: Vec<(i32, i32, String)> = Vec::new();
+        for other in all_local {
+            if other.bssid != node.bssid
+                && other.ssid == node.ssid
+                && let Some(nb) = nr_to_btm_neighbor(&other.nr_hex)
+            {
+                let band_bias = if other.freq >= 5000 { 0 } else { 10 };
+                cands.push((other.stas.iter().filter(|s| s.connected).count() as i32, band_bias, nb));
+            }
+        }
+        for p in &self.peers {
+            if p.bssid != node.bssid
+                && p.ssid == node.ssid
+                && (max_assoc <= 0 || p.n_assoc < max_assoc)
+                && let Some(nb) = nr_to_btm_neighbor(&p.nr_hex)
+            {
+                let band_bias = if p.freq >= 5000 { 0 } else { 10 };
+                cands.push((p.load.max(0) + p.n_assoc.max(0) * 5, band_bias, nb));
+            }
+        }
+        if cands.is_empty() {
+            return Vec::new();
+        }
+        cands.sort_by_key(|x| (x.0, x.1));
+        cands.truncate(max_nr.clamp(1, 8));
+        let nb_args: String = cands
+            .iter()
+            .map(|c| format!(" neighbor={}", c.2))
+            .collect();
+        let mut out = Vec::new();
+        for sta in &node.stas {
+            if !sta.connected || sta.signal > roam_trig_dbm {
+                continue;
+            }
+            if self
+                .last_btm
+                .get(&sta.mac)
+                .is_some_and(|t| now.saturating_duration_since(*t) < COOLDOWN)
+            {
+                continue;
+            }
+            self.last_btm.insert(sta.mac, now);
+            let mac_s = mac_colon(&sta.mac);
+            let cmd = format!("BSS_TM_REQ {mac_s} pref=1 abridged=1 disassoc_imminent=0 valid_int=20{nb_args}");
+            let summary = format!(
+                "usteer: BTM req {mac_s} ({} dBm) -> {} neighbor(s)",
+                sta.signal,
+                cands.len()
+            );
+            out.push((cmd, summary));
+        }
+        out
     }
 
     /// Update per-radio station tracking and return the full station list to announce,
@@ -382,6 +458,21 @@ pub fn freq_mhz(ch: u32) -> u32 {
     }
 }
 
+/// Convert a 13-byte (26-hex-char) 802.11k Neighbor Report element into hostapd's
+/// `BSS_TM_REQ neighbor=<bssid>,<bssid_info>,<op_class>,<channel>,<phy_type>` format.
+pub fn nr_to_btm_neighbor(nr_hex: &str) -> Option<String> {
+    if nr_hex.len() < 26 {
+        return None;
+    }
+    let mut b = [0u8; 13];
+    for i in 0..13 {
+        b[i] = u8::from_str_radix(&nr_hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    let mac = mac_colon(&[b[0], b[1], b[2], b[3], b[4], b[5]]);
+    let info = u32::from_le_bytes([b[6], b[7], b[8], b[9]]);
+    Some(format!("{mac},0x{info:08x},{},{},{}", b[10], b[11], b[12]))
+}
+
 // --- libubox blob_attr / blobmsg encoder & decoder -------------------------------------------
 
 fn pad4(len: usize) -> usize {
@@ -621,5 +712,66 @@ mod tests {
         assert!(u.diff_neighbors("wlan0", &[(b1, "TestNet".into(), nr)]).is_empty());
         let c3 = u.diff_neighbors("wlan0", &[]);
         assert_eq!(c3, vec!["REMOVE_NEIGHBOR 02:00:00:00:00:02"]);
+    }
+
+    #[test]
+    fn btm_steering_threshold_and_cooldown() {
+        let mut u = Usteer::new([0x02, 0, 0, 0, 0, 1]);
+        let b_local = [0x02, 0, 0, 0, 0, 1];
+        let b_peer = [0x02, 0, 0, 0, 0, 9];
+        let nr_peer = build_nr_hex(b_peer, 115, 48, true);
+        assert_eq!(
+            nr_to_btm_neighbor(&nr_peer).as_deref(),
+            Some("02:00:00:00:00:09,0x000038ef,115,48,9")
+        );
+        let t0 = Instant::now();
+        u.peers.push(PeerNode {
+            name: "ap2.phy1".into(),
+            ssid: "TestNet".into(),
+            bssid: b_peer,
+            freq: 5240,
+            channel: 48,
+            n_assoc: 1,
+            load: 5,
+            nr_hex: nr_peer,
+            seen: t0,
+        });
+        let node = LocalNode {
+            name: "c64.wlan0".into(),
+            ssid: "TestNet".into(),
+            bssid: b_local,
+            freq: 2437,
+            channel: 6,
+            op_class: 81,
+            max_assoc: 40,
+            nr_hex: build_nr_hex(b_local, 81, 6, false),
+            stas: vec![
+                LocalSta {
+                    mac: [0xaa, 0, 0, 0, 0, 1],
+                    signal: -78,
+                    connected: true,
+                    seen_ms: 0,
+                    last_connected_ms: 0,
+                    timeout_ms: STA_TIMEOUT_MS,
+                },
+                LocalSta {
+                    mac: [0xaa, 0, 0, 0, 0, 2],
+                    signal: -55,
+                    connected: true,
+                    seen_ms: 0,
+                    last_connected_ms: 0,
+                    timeout_ms: STA_TIMEOUT_MS,
+                },
+            ],
+        };
+        // Disabled when threshold >= 0
+        assert!(u.btm_commands(&node, &[], 0, 0, 8, t0).is_empty());
+        // Fires only for weak STA (-78 <= -72)
+        let cmds = u.btm_commands(&node, &[], -72, 0, 8, t0);
+        assert_eq!(cmds.len(), 1);
+        assert!(cmds[0].0.starts_with("BSS_TM_REQ aa:00:00:00:00:01 pref=1 abridged=1 disassoc_imminent=0 valid_int=20 neighbor=02:00:00:00:00:09,0x000038ef,115,48,9"));
+        // Respects 30 s per-STA cooldown
+        assert!(u.btm_commands(&node, &[], -72, 0, 8, t0 + Duration::from_secs(10)).is_empty());
+        assert_eq!(u.btm_commands(&node, &[], -72, 0, 8, t0 + Duration::from_secs(31)).len(), 1);
     }
 }
