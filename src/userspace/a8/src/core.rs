@@ -17,7 +17,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 const VERSION: &str = match option_env!("A8_VERSION") {
@@ -1374,6 +1374,7 @@ impl Core {
             if let Some(g) = self.v4.gw {
                 self.net.route(None, false, Some(g.into()), br, 10, 254)?;
             }
+            self.apply_routes();
             self.firewall();
             sysctl(
                 "net/ipv4/ip_forward",
@@ -1555,7 +1556,20 @@ impl Core {
         };
         sysctl("net/ipv4/ip_forward", fwd);
         sysctl("net/ipv6/conf/all/forwarding", fwd);
+        self.apply_routes();
         Ok(())
+    }
+    fn apply_routes(&self) {
+        for (_, r) in self.c.recs("route") {
+            if r.first() != Some(&"1") || r.len() < 3 {
+                continue;
+            }
+            let _ = Command::new("/bin/busybox")
+                .args(["ip", "route", "replace", &r[1], "via", &r[2]])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
     fn firewall(&mut self) {
         let c = &self.c;
@@ -1597,6 +1611,8 @@ impl Core {
             ssh: c.on("ssh.on"),
             usteer: WITH_ROAMING && c.on("wifi.usteer"),
             ping: c.on("fw.ping"),
+            dmz: (!self.ap_mode()).then(|| c.get("fw.dmz").parse().ok()).flatten(),
+            hairpin: c.on("fw.hairpin"),
             force_dns: c.on("dns.force"),
             wg: (c.on("wg.on") && self.ready()).then(|| ("wg0", c.num("wg.port") as u16)),
             mgmt: (c.on("mgmt.on") && self.ready())
@@ -1626,6 +1642,17 @@ impl Core {
                         protos: pr(r[2]),
                         ports: conf::ports(r[3])?,
                         to: r[4].parse().ok()?,
+                    })
+                })
+                .collect(),
+            frules: c
+                .recs("frule")
+                .filter(|(_, r)| r[0] == "1" && r.len() >= 5)
+                .filter_map(|(_, r)| {
+                    Some(nft::FRule {
+                        protos: pr(r[2]),
+                        ports: conf::ports(r[3])?,
+                        accept: r[4] == "accept",
                     })
                 })
                 .collect(),
@@ -2104,9 +2131,9 @@ impl Core {
 
     // --- requests from the web server and the command line -----------------------------------------
     fn session(&mut self, tok: &str, ip: &str) -> bool {
+        let idle = Duration::from_secs(self.c.num("sys.sess").clamp(5, 1440) as u64 * 60);
         self.sess.retain(|s| {
-            s.seen.elapsed() < Duration::from_secs(1800)
-                && s.born.elapsed() < Duration::from_secs(43200)
+            s.seen.elapsed() < idle && s.born.elapsed() < Duration::from_secs(43200)
         });
         let Some(t) = crate::image::unhex(tok) else {
             return false;
@@ -2611,6 +2638,183 @@ impl Core {
                     }
                     Err(e) => err(500, &format!("WoL failed: {e}")),
                 }
+            }
+            "netdiag" => {
+                let tool = a("tool");
+                let target = a("target");
+                if target.is_empty()
+                    || target.len() > 128
+                    || target.starts_with('-')
+                    || !target
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b".:-".contains(&b))
+                {
+                    return (err(400, "invalid host or IP"), None);
+                }
+                let args: Vec<&str> = match tool {
+                    "ping" => vec!["ping", "-c", "3", "-W", "2", target],
+                    "ping6" => vec!["ping6", "-c", "3", "-W", "2", target],
+                    "traceroute" => vec!["traceroute", "-m", "8", "-w", "2", target],
+                    "nslookup" => vec!["nslookup", target],
+                    _ => return (err(400, "unknown diagnostic tool"), None),
+                };
+                match Command::new("/bin/busybox").args(&args).output() {
+                    Ok(out) => {
+                        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+                        if !out.stderr.is_empty() {
+                            if !text.is_empty() {
+                                text.push('\n');
+                            }
+                            text.push_str(&String::from_utf8_lossy(&out.stderr));
+                        }
+                        if text.len() > 4096 {
+                            text.truncate(4096);
+                        }
+                        let mut o = Obj::new();
+                        o.s("text", &text).b("ok", out.status.success());
+                        ok(o.end())
+                    }
+                    Err(e) => err(500, &format!("diagnostic failed: {e}")),
+                }
+            }
+            "klog" => {
+                let text = Command::new("/bin/busybox")
+                    .arg("dmesg")
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                    .unwrap_or_default();
+                let mut arr = Obj::arr();
+                let lines: Vec<&str> = text.lines().collect();
+                for l in lines.iter().skip(lines.len().saturating_sub(200)) {
+                    arr.str(l);
+                }
+                ok(arr.end())
+            }
+            "routes" => {
+                let mut rarr = Obj::arr();
+                for l in fs::read_to_string("/proc/net/route")
+                    .unwrap_or_default()
+                    .lines()
+                    .skip(1)
+                {
+                    let f: Vec<&str> = l.split_whitespace().collect();
+                    if f.len() < 8 {
+                        continue;
+                    }
+                    let ip_hex = |s: &str| {
+                        u32::from_str_radix(s, 16)
+                            .ok()
+                            .map(|v| Ipv4Addr::from(v.to_le_bytes()).to_string())
+                            .unwrap_or_default()
+                    };
+                    let mut o = Obj::new();
+                    o.s("dev", f[0])
+                        .s("dst", &ip_hex(f[1]))
+                        .s("gw", &ip_hex(f[2]))
+                        .s("mask", &ip_hex(f[7]))
+                        .s("flags", f[3])
+                        .s("metric", f[6]);
+                    rarr.item(&o.end());
+                }
+                let mut aarr = Obj::arr();
+                for l in fs::read_to_string("/proc/net/arp")
+                    .unwrap_or_default()
+                    .lines()
+                    .skip(1)
+                {
+                    let f: Vec<&str> = l.split_whitespace().collect();
+                    if f.len() < 6 {
+                        continue;
+                    }
+                    let mut o = Obj::new();
+                    o.s("ip", f[0])
+                        .s("mac", f[3])
+                        .s("dev", f[5])
+                        .s("flags", f[2]);
+                    aarr.item(&o.end());
+                }
+                let mut o = Obj::new();
+                o.raw("routes", &rarr.end()).raw("arp", &aarr.end());
+                ok(o.end())
+            }
+            "leases" => {
+                let mut arr = Obj::arr();
+                for l in fs::read_to_string("/run/dnsmasq/leases")
+                    .unwrap_or_default()
+                    .lines()
+                {
+                    let f: Vec<&str> = l.split_whitespace().collect();
+                    if f.len() < 4 {
+                        continue;
+                    }
+                    let mut o = Obj::new();
+                    o.s("exp", f[0])
+                        .s("mac", f[1])
+                        .s("ip", f[2])
+                        .s("host", if f[3] == "*" { "" } else { f[3] });
+                    arr.item(&o.end());
+                }
+                ok(arr.end())
+            }
+            "portstats" => {
+                let links = self.net.links();
+                let mut names = vec![self.phys.clone()];
+                names.extend(self.ports.iter().cloned());
+                let rd = |p: &str, f: &str| {
+                    fs::read_to_string(format!("/sys/class/net/{p}/{f}"))
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                        .unwrap_or(0)
+                };
+                let mut arr = Obj::arr();
+                for name in names {
+                    let lk = links.iter().find(|l| l.name == name);
+                    let (spd, full) = link_speed(&name);
+                    let mut o = Obj::new();
+                    o.s("name", &name)
+                        .b("admin_up", lk.is_some_and(|l| l.up))
+                        .b("up", lk.is_some_and(|l| l.carrier))
+                        .n("speed", spd as u64)
+                        .b("full", full)
+                        .n("mtu", lk.map_or(1500, |l| l.mtu as u64))
+                        .n("rx", rd(&name, "statistics/rx_bytes"))
+                        .n("tx", rd(&name, "statistics/tx_bytes"))
+                        .n("rx_err", rd(&name, "statistics/rx_errors"))
+                        .n("tx_err", rd(&name, "statistics/tx_errors"))
+                        .n("rx_drop", rd(&name, "statistics/rx_dropped"))
+                        .n("tx_drop", rd(&name, "statistics/tx_dropped"));
+                    arr.item(&o.end());
+                }
+                ok(arr.end())
+            }
+            "portset" => {
+                let port = a("port");
+                if port != self.phys && !self.ports.iter().any(|p| p == port) {
+                    return (err(400, "unknown port"), None);
+                }
+                let Some(idx) = self.net.link(port).map(|l| l.idx) else {
+                    return (err(404, "port not found"), None);
+                };
+                let up_s = a("up");
+                if up_s == "0" || up_s == "1" {
+                    let _ = self.net.up(idx, up_s == "1");
+                }
+                let mtu_s = a("mtu");
+                if !mtu_s.is_empty() {
+                    let Ok(mtu) = mtu_s.parse::<u32>() else {
+                        return (err(400, "invalid MTU"), None);
+                    };
+                    if !(576..=1500).contains(&mtu) {
+                        return (err(400, "MTU must be 576-1500"), None);
+                    }
+                    let _ = Command::new("/bin/busybox")
+                        .args(["ip", "link", "set", port, "mtu", &mtu.to_string()])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+                self.logs(&format!("port {port} updated (up={up_s}, mtu={mtu_s})"));
+                done()
             }
             "dnsblocked" => {
                 let mut arr = Obj::arr();
@@ -3490,6 +3694,23 @@ impl Core {
                 .and_then(|s| s.trim().parse().ok())
                 .unwrap_or(6144),
         );
+        {
+            let mtd = |want: &str| -> u64 {
+                fs::read_to_string("/proc/mtd")
+                    .unwrap_or_default()
+                    .lines()
+                    .find(|l| l.contains(&format!("\"{want}\"")))
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .and_then(|h| u64::from_str_radix(h, 16).ok())
+                    .map(|b| b / 1024)
+                    .unwrap_or(0)
+            };
+            let mut fo = Obj::new();
+            fo.n("fw_kb", mtd("firmware"))
+                .n("rootfs_kb", mtd("rootfs"))
+                .n("cfg_kb", mtd("config"));
+            o.raw("flash", &fo.end());
+        }
         let st: Vec<u64> = fs::read_to_string("/run/dns/stat")
             .unwrap_or_default()
             .split(' ')

@@ -8,11 +8,12 @@ Last updated: **2027-01-02** (branch **`c64`**, target hardware: **TP-Link Arche
 - **RAM:** 32 MiB (~25.8 MiB usable, ~13.5 MiB free at idle in Dumb AP mode, 12 MiB ZRam `lzo-rle`)
 - **Flash:** 4 MiB EON `en25qh32` SPI-NOR (requires patch `0063` `SECT_4K` so `firmware` + `config` are writable)
 - **Switch:** Realtek RTL8367S (`wan`, `lan1`–`lan4`)
-- **Firmware size budget:** `3,944,448` B limit (`192,512` B free on `0.48-c64-dfs-full`)
+- **Firmware size budget:** `3,944,448` B limit (`184,320` B free on `0.49-c64-dfs-full`)
 - **Kernel:** Linux `6.12.113` with 65 patches (`0001`–`0062` upstream base, `0063` EON `SECT_4K`, `0064`–`0065` upstream MT7626 sleeping-station fixes)
 
 ## What Is Implemented & Verified
 
+- **LuCI Part 2.A Suite (`0.49`):** added `POST /api/{netdiag,klog,routes,leases,portstats,portset}` (`Command::new("/bin/busybox")`, no shell), `Status → Realtime Graphs` (`#graphs`), `Status → Routes & Neighbors` (`#routes` + static `route.*`), `Kernel Log (dmesg)` tab in `#log`, `Network → Diagnostics` (`#netdiag`), per-port switch errors/drops/MTU/up-down table in `#net`, live DHCP leases + `dname.*` local DNS overrides in `#dhcp`, read-only Wi-Fi site survey + `wifi.{bcn,dtim,iso,maxsta}` in `#wifi`, `sys.tz` timezone & `sys.sess` idle timeout in `#sys`, `fw.dmz`/`fw.hairpin`/`frule.*` in `#fw`, `flash` MTD partition summary in `#home`/`#fwup`, 90 s Confirm/Revert rollback banner for risky saves, and compact mobile header CSS. (+8 KiB total flash cost.)
 - **Part 1 UI Audit Fixes & Polish (`0.47`–`0.48`):** dynamic Wi-Fi scan band filtering, Routed Aux `Edit` jump + field hints, 1-click device-only roaming toggle, simplified Dumb AP `#fw` view, `#wg` → `#vpn` fix, `#dns` AP Adblock enable fix, `conns_max` in `status()`, `#prof` static IP `moved()`, `#home` `AUX`/WDS labels, `#usteer` live local stats, `#cron` readable labels, `#startup` IoT/AP DNS/AP DHCP toggles, `#log` filter/copy/download, `#dev` quick WoL, `#wol` clean Edit column, `setup()` country selector, `Auto/Dark/Light` theme switcher, `a.btn` no-underline, and `uplinkBox()` deduplication.
 - **Boot LED ownership, LuCI Interfaces & UI polish (`0.46`):**
   - Removed `k.lamp(0, 3)` from `core::main()` so the 5-LED progressive boot loading bar (`init.rs` → `core::lights()` at each boot milestone: `ports` → `br-lan` → `ready` → `wifi`) strictly owns all LEDs until boot finishes (holds 2 s, then hands off to `led.*`).

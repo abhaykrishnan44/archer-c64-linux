@@ -287,11 +287,16 @@ pub fn dnsmasq(c: &Conf, w: &Wan, own_dns: bool) -> Spec {
         t += &format!("address=/#/{}\n", l.0)
     }
     // until set-up is done, every name leads to the set-up page
-    else if own_dns {
-        t += "server=127.0.0.1#5353\n"
-    } else {
-        for d in w.dns {
-            t += &format!("server={d}\n")
+    else {
+        for (_, r) in c.recs("dname") {
+            t += &format!("address=/{}/{}\n", r[0], r[1]);
+        }
+        if own_dns {
+            t += "server=127.0.0.1#5353\n"
+        } else {
+            for d in w.dns {
+                t += &format!("server={d}\n")
+            }
         }
     }
     spec(
@@ -323,7 +328,7 @@ pub fn dnsmasq_ap(
         let n = c.num("dhcp.count").max(1);
         let end = (a + n - 1).min(host_max.max(a));
         t += &format!(
-            "dhcp-range=set:lan,{},{},{},{}\n",
+            "dhcp-leasefile=/run/dnsmasq/leases\ndhcp-range=set:lan,{},{},{},{}\n",
             at(l, a),
             at(l, end),
             Ipv4Addr::from(conf::mask(l.1)),
@@ -334,6 +339,9 @@ pub fn dnsmasq_ap(
         }
     } else {
         t += "no-dhcp-interface=br-lan\n";
+    }
+    for (_, r) in c.recs("dname") {
+        t += &format!("address=/{}/{}\n", r[0], r[1]);
     }
     if dns_on {
         if own_dns {
@@ -596,8 +604,12 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
     let ch = r.channel(c.num(if five { "wifi.chan5" } else { "wifi.chan2" }))?;
     let d = &r.dev;
     let country = c.get("wifi.country");
+    let bcn = c.num("wifi.bcn").clamp(40, 1000);
+    let dtim = c.num("wifi.dtim").clamp(1, 10);
+    let maxsta = c.num("wifi.maxsta").clamp(1, 64);
+    let iso = if c.on("wifi.iso") { 1 } else { 0 };
     let mut t = format!(
-        "interface={d}\nbridge=br-lan\ndriver=nl80211\nctrl_interface=/run/hostapd\nlogger_syslog=0\nlogger_syslog_level=4\nlogger_stdout=0\ncountry_code={country}\nieee80211d=1\nieee80211n=1\nwmm_enabled=1\nmax_num_sta=40\n"
+        "interface={d}\nbridge=br-lan\ndriver=nl80211\nctrl_interface=/run/hostapd\nlogger_syslog=0\nlogger_syslog_level=4\nlogger_stdout=0\ncountry_code={country}\nieee80211d=1\nieee80211n=1\nwmm_enabled=1\nbeacon_int={bcn}\ndtim_period={dtim}\nap_isolate={iso}\nmax_num_sta={maxsta}\n"
     );
     if five {
         let w = if ch >= 165 { 20 } else { c.num("wifi.width5") };
@@ -670,17 +682,20 @@ pub fn hostapd(c: &Conf, r: &Radio, pin: Option<&str>, tag: &str) -> Option<Spec
         } else {
             format!("sae_password={key}\n")
         };
+        let tz_s = c.get("sys.tz");
+        let tz_line = if !tz_s.is_empty() && tz_s != "UTC" && tz_s.bytes().all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\') {
+            format!("time_zone={tz_s}\n")
+        } else if country == "IN" {
+            "time_zone=IST-5:30\n".into()
+        } else {
+            String::new()
+        };
         let extra = if roam {
             let mut nas = format!("{}-{ifname}", c.get("sys.name"));
             nas.truncate(48);
             format!(
-                "mobility_domain={md}\nnas_identifier={nas}\nft_over_ds={}\nft_psk_generate_local=1\nrrm_neighbor_report=1\nrrm_beacon_report=1\nbss_transition=1\ntime_advertisement=2\n{}",
-                if c.on("wifi.ft_ds") { 1 } else { 0 },
-                if country == "IN" {
-                    "time_zone=IST-5:30\n"
-                } else {
-                    ""
-                }
+                "mobility_domain={md}\nnas_identifier={nas}\nft_over_ds={}\nft_psk_generate_local=1\nrrm_neighbor_report=1\nrrm_beacon_report=1\nbss_transition=1\ntime_advertisement=2\n{tz_line}",
+                if c.on("wifi.ft_ds") { 1 } else { 0 }
             )
         } else {
             String::new()

@@ -19,6 +19,11 @@ pub struct Hole {
     pub ports: (u16, u16),
     pub to: Ipv6Addr,
 }
+pub struct FRule {
+    pub protos: Vec<u8>,
+    pub ports: (u16, u16),
+    pub accept: bool,
+}
 pub struct Fw {
     pub lan: &'static str,
     pub guest: Option<&'static str>,
@@ -31,12 +36,15 @@ pub struct Fw {
     pub ssh: bool,
     pub usteer: bool,
     pub ping: bool,
+    pub dmz: Option<Ipv4Addr>,
+    pub hairpin: bool,
     pub force_dns: bool,
     pub wg: Option<(&'static str, u16)>, // server interface and port
     pub mgmt: Option<(&'static str, Ipv4Addr)>, // management tunnel and the only address that may use it
     pub vpn: Option<(&'static str, bool)>, // client interface, true = everything that is passed on must use it
     pub fwd: Vec<Fwd>,
     pub holes: Vec<Hole>,
+    pub frules: Vec<FRule>,
     pub blocked: Vec<[u8; 6]>,
     pub offload: Vec<String>,
 }
@@ -316,6 +324,12 @@ fn build(f: &Fw, offload: bool) -> Vec<Msg> {
     if let Some((_, port)) = f.wg {
         b.rule("in_wan", r().l4(UDP).dport((port, port)).ok())
     }
+    for fr in &f.frules {
+        for p in &fr.protos {
+            let rl = r().l4(*p).dport(fr.ports);
+            b.rule("in_wan", if fr.accept { rl.ok() } else { rl.drop() });
+        }
+    }
     b.rule("in_wan", r().drop());
 
     // --- aux routed port (e.g. NAS subnet on lan2) — works in both Router and Dumb AP modes ---
@@ -426,7 +440,7 @@ fn build(f: &Fw, offload: bool) -> Vec<Msg> {
                     })
                 };
                 b.rule("pre", dnat(r().v4().iif(&f.wan)));
-                if let Some(ip) = f.wan_ip {
+                if f.hairpin && let Some(ip) = f.wan_ip {
                     b.rule(
                         "pre",
                         dnat(r().v4().iif(f.lan).load(1, 16, 4).cmp(0, &ip.octets())),
@@ -434,7 +448,18 @@ fn build(f: &Fw, offload: bool) -> Vec<Msg> {
                 }
             }
         }
-        if !f.fwd.is_empty() {
+        if let Some(dmz) = f.dmz {
+            b.rule(
+                "pre",
+                r().v4()
+                    .iif(&f.wan)
+                    .imm(1, &dmz.octets())
+                    .x("nat", |m| {
+                        m.be32(1, 1).be32(2, 2).be32(3, 1);
+                    }),
+            );
+        }
+        if f.hairpin && (!f.fwd.is_empty() || f.dmz.is_some()) {
             b.rule("post", r().v4().iif(f.lan).oif(f.lan).dnatted().masq())
         }
         b.rule("post", r().v4().oif(&f.wan).masq());
