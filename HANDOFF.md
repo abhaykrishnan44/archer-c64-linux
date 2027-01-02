@@ -8,12 +8,12 @@ Last updated: **2027-01-02** (branch **`c64`**, target hardware: **TP-Link Arche
 - **RAM:** 32 MiB (~25.8 MiB usable, ~13.5 MiB free at idle in Dumb AP mode, 12 MiB ZRam `lzo-rle`)
 - **Flash:** 4 MiB EON `en25qh32` SPI-NOR (requires patch `0063` `SECT_4K` so `firmware` + `config` are writable)
 - **Switch:** Realtek RTL8367S (`wan`, `lan1`–`lan4`)
-- **Firmware size budget:** `3,944,448` B limit (`204,800` B free on `0.40-c64-dfs-full`)
+- **Firmware size budget:** `3,944,448` B limit (`204,800` B free on `0.41-c64-dfs-full`)
 - **Kernel:** Linux `6.12.113` with 65 patches (`0001`–`0062` upstream base, `0063` EON `SECT_4K`, `0064`–`0065` upstream MT7626 sleeping-station fixes)
 
 ## What Is Implemented & Verified
 
-- **Batch 1 UI & Device list polish (`0.40`):** `core.rs::devices()` now checks `wlan0-iot` + inserts Wi-Fi-only stations without ARP + emits `iface`; early-boot `green:power` LED in `init.rs`; shared UI adds **Advanced / Simple** toggle (defaults to Advanced, `localStorage`), static read-only OUI vendor hints (zero flash writes), MAC + interface badge in main device rows.
+- **Batch 1 & 2 UI / Boot polish (`0.40`–`0.41`):** `core.rs::devices()` checks `wlan0-iot` + inserts Wi-Fi-only stations without ARP + emits `iface`; 5-LED progressive boot loading bar (`init.rs` + `core.rs`: `power` → `wlan2g` → `wlan5g` → `lan` → `wan`, holds 2 s then hands off to normal/stealth LED mode); shared UI adds **Advanced / Simple** toggle (defaults to Advanced, `localStorage`), static read-only OUI vendor hints, MAC + interface badges, animated inline SVG mode diagrams, **Change Mode Wizard** with templates & optional slot save, and 1-click **OpenWrt uSteer Easy Setup** preset.
   - `src/userspace/a8/build.rs` watches `index.html`, `icon.svg`, `app.js`, and `app.css` explicitly.
   - HTTP-only `a8 web` (no `:443` listener — avoids single-core TLS stalls), `Keep-Alive: timeout=60`, hardened `AbortController` polling.
 - **Operating Modes & Profiles:**

@@ -279,6 +279,7 @@ struct Core {
     noradio: bool,
     lamps: [u8; 6],
     lamp_dev: [String; 6],
+    boot_done: Option<Instant>,
     /** own networks on the air: 2.4, 5 GHz */
     air: [bool; 2],
 }
@@ -832,6 +833,35 @@ impl Core {
             && (self.ap_mode() || run(self, "dnsmasq"))
             && self.wifi != "starting";
         let good = self.carrier && self.online();
+        // Progressive 5-LED boot loading bar: power -> wlan2g -> wlan5g -> lan -> wan.
+        // Once all 5 light up, hold for 2 s then hand control to normal/stealth LED settings.
+        if let Some(done_at) = self.boot_done {
+            if done_at.elapsed() < Duration::from_secs(2) {
+                return;
+            }
+        } else if self.boot.elapsed() < Duration::from_secs(90) {
+            let mut stage: usize = 1;
+            if self.ready() {
+                stage = 2;
+            }
+            if stage >= 2 && self.wifi != "starting" {
+                stage = 3;
+            }
+            if stage >= 3 && ready {
+                stage = 4;
+            }
+            if stage >= 4 && (self.air[0] || self.air[1] || self.join.on || self.radios.is_empty()) {
+                stage = 5;
+                self.boot_done = Some(Instant::now());
+            }
+            for i in 0..5 {
+                self.lamp_on(i, u8::from(i < stage), "");
+            }
+            self.lamp_on(5, 0, "");
+            return;
+        } else {
+            self.boot_done = Some(Instant::now() - Duration::from_secs(5));
+        }
         let all_on = self.c.on("led.on");
         let act_mode = if self.c.on("led.act_inv") { 5 } else { 4 };
         let ov = |key: &str, auto_mode: u8| -> u8 {
@@ -2237,6 +2267,7 @@ impl Core {
             self.vpn_try = None
         }
         if ch("led.") {
+            self.boot_done = Some(Instant::now() - Duration::from_secs(5));
             self.lights();
         }
         if ch("wifi.country") && !self.radios.is_empty() {
@@ -4609,6 +4640,7 @@ pub fn main() -> Result<()> {
         prove: None,
         lamps: [9; 6],
         lamp_dev: Default::default(),
+        boot_done: None,
         air: [false; 2],
         noradio: fs::read_to_string("/proc/cmdline")
             .unwrap_or_default()
