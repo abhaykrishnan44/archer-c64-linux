@@ -301,17 +301,47 @@ pub fn dnsmasq(c: &Conf, w: &Wan, own_dns: bool) -> Spec {
         vec![f("/run/a8/dnsmasq.conf", t)],
     )
 }
-/// DNS-only dnsmasq for Dumb AP mode (no DHCP/RA — safe alongside a main PPPoE/DHCP router).
-pub fn dnsmasq_ap(c: &Conf, w: &Wan, own_dns: bool) -> Spec {
+/// DNS and/or optional DHCP dnsmasq for Dumb AP mode (DHCP disabled unless `dhcp_on` is explicitly forced).
+pub fn dnsmasq_ap(
+    c: &Conf,
+    w: &Wan,
+    own_dns: bool,
+    dns_on: bool,
+    dhcp_on: bool,
+    ap_net: Option<(Ipv4Addr, u8)>,
+) -> Spec {
     let name = c.get("sys.name");
     let mut t = format!(
-        "user=dnsmasq\ngroup=dnsmasq\npid-file=/run/dnsmasq/pid\nbind-dynamic\ninterface=br-lan\nno-dhcp-interface=br-lan\nno-hosts\nno-resolv\nlocalise-queries\ndomain=lan\nlocal=/lan/\ndomain-needed\nbogus-priv\nstop-dns-rebind\ncache-size=500\nedns-packet-max=1232\ndns-forward-max=100\nmin-port=1024\ninterface-name={name}.lan,br-lan\ninterface-name={name},br-lan\n"
+        "user=dnsmasq\ngroup=dnsmasq\npid-file=/run/dnsmasq/pid\nbind-dynamic\ninterface=br-lan\nno-hosts\nno-resolv\nlocalise-queries\ndomain=lan\nlocal=/lan/\ndomain-needed\nbogus-priv\nstop-dns-rebind\ncache-size=500\nedns-packet-max=1232\ndns-forward-max=100\nmin-port=1024\ninterface-name={name}.lan,br-lan\ninterface-name={name},br-lan\n"
     );
-    if own_dns {
-        t += "server=127.0.0.1#5353\n";
+    if !dns_on {
+        t += "port=0\n";
+    }
+    if dhcp_on && let Some(l) = ap_net.or_else(|| conf::cidr4(c.get("lan.ip"))) {
+        let host_max = (!conf::mask(l.1)).saturating_sub(1);
+        let a = c.num("dhcp.first").min(host_max.max(1));
+        let n = c.num("dhcp.count").max(1);
+        let end = (a + n - 1).min(host_max.max(a));
+        t += &format!(
+            "dhcp-range=set:lan,{},{},{},{}\n",
+            at(l, a),
+            at(l, end),
+            Ipv4Addr::from(conf::mask(l.1)),
+            c.num("dhcp.lease")
+        );
+        for (_, r) in c.recs("host") {
+            t += &format!("dhcp-host={},{},{}\n", r[0], r[1], r[2])
+        }
     } else {
-        for d in w.dns {
-            t += &format!("server={d}\n");
+        t += "no-dhcp-interface=br-lan\n";
+    }
+    if dns_on {
+        if own_dns {
+            t += "server=127.0.0.1#5353\n";
+        } else {
+            for d in w.dns {
+                t += &format!("server={d}\n");
+            }
         }
     }
     spec(

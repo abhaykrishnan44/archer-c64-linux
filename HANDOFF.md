@@ -8,11 +8,16 @@ Last updated: **2027-01-02** (branch **`c64`**, target hardware: **TP-Link Arche
 - **RAM:** 32 MiB (~25.8 MiB usable, ~13.5 MiB free at idle in Dumb AP mode, 12 MiB ZRam `lzo-rle`)
 - **Flash:** 4 MiB EON `en25qh32` SPI-NOR (requires patch `0063` `SECT_4K` so `firmware` + `config` are writable)
 - **Switch:** Realtek RTL8367S (`wan`, `lan1`–`lan4`)
-- **Firmware size budget:** `3,944,448` B limit (`200,704` B free on `0.45-c64-dfs-full`)
+- **Firmware size budget:** `3,944,448` B limit (`196,608` B free on `0.46-c64-dfs-full`)
 - **Kernel:** Linux `6.12.113` with 65 patches (`0001`–`0062` upstream base, `0063` EON `SECT_4K`, `0064`–`0065` upstream MT7626 sleeping-station fixes)
 
 ## What Is Implemented & Verified
 
+- **Boot LED ownership, LuCI Interfaces & UI polish (`0.46`):**
+  - Removed `k.lamp(0, 3)` from `core::main()` so the 5-LED progressive boot loading bar (`init.rs` → `core::lights()` at each boot milestone: `ports` → `br-lan` → `ready` → `wifi`) strictly owns all LEDs until boot finishes (holds 2 s, then hands off to `led.*`).
+  - Added `dhcp.ap` (optional DHCP server in Dumb AP mode with double-DHCP warning; `dnsmasq_ap` uses `port=0` when DNS is off).
+  - Exposed `wan_port` and `ifaces` in `status()` for LuCI-style interface cards (`lan`/`br-lan`, `wan`, `uplink`, `aux`, `wg0`) and included `WAN` in the 5-port strip.
+  - UI fixes: Wi-Fi scan `progress.pbar.sig-bar` specificity overlap, plain-English uplink/upstream help, combined Dumb AP `#net` view (no tabs), 25%-step TX power presets with Advanced dBm checkbox (plus `values()` skipping disabled controls), and IP addresses in Upstream DNS dropdown labels.
 - **WDS / `4addr` Extender & UI polish (`0.43`–`0.45`):**
   - Fixed overlapping nav dropdown bug (`onmouseenter` closes other `.open` menus, `closeMenus()` resets `aria-expanded`).
   - Split standalone `Wireless Repeater` (routed NAT) and **`WDS / 4addr Extender`** (true L2 wireless bridge) modes in Change Mode Wizard with upgraded SVG line diagrams (arrowheads, solid Ethernet vs animated dashed Wi-Fi, port/Wi-Fi icons).

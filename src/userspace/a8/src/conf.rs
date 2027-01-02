@@ -112,6 +112,7 @@ pub static DEFS: &[Def] = &[
     d("led.wan", One(&["auto", "on", "off", "activity"]), "auto"),
     d("lan.ip", Cidr4(16, 29), "192.168.77.1/24"),
     d("dhcp.on", Bool, "1"),
+    d("dhcp.ap", Bool, "0"),
     d("dhcp.first", Int(2, 65000), "100"),
     d("dhcp.count", Int(1, 250), "150"),
     d("dhcp.lease", Int(300, 604800), "43200"),

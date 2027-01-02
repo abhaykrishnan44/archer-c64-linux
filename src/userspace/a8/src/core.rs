@@ -852,23 +852,29 @@ impl Core {
             && self.wifi != "starting";
         let good = self.carrier && self.online();
         // Progressive 5-LED boot loading bar: power -> wlan2g -> wlan5g -> lan -> wan.
-        // Once all 5 light up, hold for 2 s then hand control to normal/stealth LED settings.
+        // Strictly owns all LEDs until boot finishes, holds all 5 on for 2 s, then hands off to led.* settings.
         if let Some(done_at) = self.boot_done {
             if done_at.elapsed() < Duration::from_secs(2) {
                 return;
             }
         } else if self.boot.elapsed() < Duration::from_secs(90) {
             let mut stage: usize = 1;
-            if self.ready() {
+            if !self.ports.is_empty() {
                 stage = 2;
             }
-            if stage >= 2 && self.wifi != "starting" {
+            if stage >= 2 && links.iter().any(|l| l.name == "br-lan") {
                 stage = 3;
             }
             if stage >= 3 && ready {
                 stage = 4;
             }
-            if stage >= 4 && (self.air[0] || self.air[1] || self.join.on || self.radios.is_empty()) {
+            if stage >= 4
+                && (self.air[0]
+                    || self.air[1]
+                    || self.join.on
+                    || self.radios.is_empty()
+                    || self.noradio)
+            {
                 stage = 5;
                 self.boot_done = Some(Instant::now());
             }
@@ -1660,12 +1666,15 @@ impl Core {
             if c.get("ap.proto") == "dhcp" {
                 want.push(svc::ap_dhcp(c));
             }
-            if c.on("dns.ap") {
+            let dns_on = c.on("dns.ap");
+            let dhcp_on = c.on("dhcp.ap");
+            if dns_on || dhcp_on {
                 let dns = self.isp_dns();
                 let w = Wan { dns: &dns };
                 let own = svc::own_dns(c);
-                want.push(svc::dnsmasq_ap(c, &w, own));
-                if own {
+                let ap_net = self.v4.ip.filter(|_| !self.v4.clash);
+                want.push(svc::dnsmasq_ap(c, &w, own, dns_on, dhcp_on, ap_net));
+                if dns_on && own {
                     want.push(svc::dns(c, &w));
                 }
             }
@@ -2294,7 +2303,7 @@ impl Core {
         if ch("vpn.") {
             self.vpn_try = None
         }
-        if ch("led.") {
+        if ch("led.") && self.boot_done.is_some() {
             self.boot_done = Some(Instant::now() - Duration::from_secs(5));
             self.lights();
         }
@@ -3288,6 +3297,140 @@ impl Core {
             d.item(&q.end());
         }
         o.raw("ports", &d.end());
+        {
+            let (ws, wf) = link_speed(&self.phys);
+            let wl = l(&self.phys);
+            let mut wp = Obj::new();
+            wp.s("name", &self.phys)
+                .b("up", wl.carrier)
+                .n("speed", ws as u64)
+                .b("full", wf)
+                .s("mac", &mac_s(&wl.mac))
+                .n("rx", wl.rx)
+                .n("tx", wl.tx);
+            o.raw("wan_port", &wp.end());
+        }
+        {
+            let mut ifa = Obj::arr();
+            let br = l("br-lan");
+            let mut bi = Obj::new();
+            let br_ip = if self.ap_mode() {
+                self.v4
+                    .ip
+                    .filter(|_| !self.v4.clash)
+                    .map(|a| format!("{}/{}", a.0, a.1))
+                    .unwrap_or_else(|| self.c.get("lan.ip").to_string())
+            } else {
+                self.c.get("lan.ip").to_string()
+            };
+            bi.s("id", "lan")
+                .s("dev", "br-lan")
+                .s(
+                    "proto",
+                    if self.ap_mode() {
+                        if self.c.get("ap.proto") == "dhcp" {
+                            "DHCP client"
+                        } else {
+                            "Static address"
+                        }
+                    } else if self.c.on("dhcp.on") {
+                        "Static + DHCP server"
+                    } else {
+                        "Static address"
+                    },
+                )
+                .b("up", br.up)
+                .b("carrier", br.carrier)
+                .s("mac", &mac_s(&br.mac))
+                .n("rx", br.rx)
+                .n("tx", br.tx)
+                .s("ip", &br_ip)
+                .n("uptime", self.boot.elapsed().as_secs());
+            ifa.item(&bi.end());
+            if !self.ap_mode() {
+                let wdev = self.wan().to_string();
+                let wl = l(&wdev);
+                let mut wi = Obj::new();
+                wi.s("id", "wan")
+                    .s("dev", &wdev)
+                    .s(
+                        "proto",
+                        if self.up() {
+                            "Wi-Fi STA"
+                        } else {
+                            self.c.get("wan.proto")
+                        },
+                    )
+                    .b("up", wl.up)
+                    .b("carrier", if self.up() { self.join.on } else { wl.carrier })
+                    .s("mac", &mac_s(&wl.mac))
+                    .n("rx", wl.rx)
+                    .n("tx", wl.tx)
+                    .s(
+                        "ip",
+                        &self
+                            .v4
+                            .ip
+                            .filter(|_| !self.v4.clash)
+                            .map_or(String::new(), |a| format!("{}/{}", a.0, a.1)),
+                    )
+                    .n("uptime", up(self.v4.up));
+                ifa.item(&wi.end());
+            } else if self.wds_mode() {
+                let ul = l("uplink");
+                let mut wi = Obj::new();
+                wi.s("id", "uplink")
+                    .s("dev", "uplink")
+                    .s("proto", "WDS 4addr STA")
+                    .b("up", ul.up)
+                    .b("carrier", self.join.on)
+                    .s("mac", &mac_s(&ul.mac))
+                    .n("rx", ul.rx)
+                    .n("tx", ul.tx)
+                    .s("ip", "")
+                    .n("uptime", self.boot.elapsed().as_secs());
+                ifa.item(&wi.end());
+            }
+            if self.c.on("aux.on") {
+                let adev = self.c.get("aux.port");
+                let al = l(adev);
+                let mut ai = Obj::new();
+                ai.s("id", "aux")
+                    .s("dev", adev)
+                    .s(
+                        "proto",
+                        if self.c.on("aux.masq") {
+                            "Static (NAT)"
+                        } else {
+                            "Static (routed)"
+                        },
+                    )
+                    .b("up", al.up)
+                    .b("carrier", al.carrier)
+                    .s("mac", &mac_s(&al.mac))
+                    .n("rx", al.rx)
+                    .n("tx", al.tx)
+                    .s("ip", self.c.get("aux.ip"))
+                    .n("uptime", self.boot.elapsed().as_secs());
+                ifa.item(&ai.end());
+            }
+            if self.c.on("wg.on") {
+                let gl = l("wg0");
+                let mut gi = Obj::new();
+                gi.s("id", "wg0")
+                    .s("dev", "wg0")
+                    .s("proto", "WireGuard VPN")
+                    .b("up", gl.up)
+                    .b("carrier", gl.up)
+                    .s("mac", "")
+                    .n("rx", gl.rx)
+                    .n("tx", gl.tx)
+                    .s("ip", self.c.get("wg.ip"))
+                    .n("uptime", self.boot.elapsed().as_secs());
+                ifa.item(&gi.end());
+            }
+            o.raw("ifaces", &ifa.end());
+        }
         o.n("cpu", self.cpu.1 as u64);
         let mut ch = Obj::arr();
         for &v in &self.cpu_hist {
@@ -4718,13 +4861,17 @@ pub fn main() -> Result<()> {
             }
         }
     }
-    k.lamp(0, 3);
+    k.lights();
     k.detect();
+    k.lights();
     if let Err(e) = k.base() {
         k.logs(&format!("network ports: {e}"))
     }
+    k.lights();
     k.refresh();
+    k.lights();
     k.start_wifi(); // after the wired side is up
+    k.lights();
     let mut btn = File::open("/dev/input/event0").ok();
     let mut last = Instant::now();
     let mut b = vec![0u8; 4096];
